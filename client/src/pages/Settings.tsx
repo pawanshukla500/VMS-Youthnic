@@ -172,7 +172,8 @@ export default function Settings() {
                     </div>
                     <p className="font-metadata text-metadata text-secondary mt-2">Metadata-tracked share of cloud bytes</p>
                     {Number(data.storage?.firebase?.oversizedCount || 0) > 0 && (
-                      <p className="font-metadata text-metadata text-warning mt-2">
+                      <p className="font-metadata text-metadata text-amber-800 mt-2 flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-warning shrink-0" aria-hidden="true" />
                         {data.storage.firebase.oversizedCount} oversized file(s) &gt; 250 MB ({data.storage.firebase.oversizedFormatted})
                       </p>
                     )}
@@ -386,7 +387,7 @@ function RetentionPolicies({
               type="button"
               onClick={cleanupOversizedNow}
               disabled={cleaningOversized}
-              className="px-3 py-1.5 bg-critical text-on-error rounded-lg text-body-sm font-medium hover:opacity-90 disabled:opacity-50"
+              className="px-3 py-1.5 bg-error text-on-error rounded-lg text-body-sm font-medium hover:bg-error/90 disabled:opacity-50"
             >
               {cleaningOversized ? 'Deleting…' : 'Delete Unheld >250 MB'}
             </button>

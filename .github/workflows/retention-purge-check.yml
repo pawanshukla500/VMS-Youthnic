@@ -53,4 +53,8 @@ jobs:
             export SSHPASS="$HOSTINGER_PASSWORD"
             ssh_cmd=(sshpass -e "${ssh_cmd[@]}")
           fi
+          case "$DRY_RUN" in
+            true|false) ;;
+            *) echo "::error::Invalid dry_run"; exit 1 ;;
+          esac
           "${ssh_cmd[@]}" "${HOSTINGER_USER}@${HOSTINGER_HOST}" "cd /opt/pvms/app && docker compose -f docker-compose.hostinger.yml exec -T -e DRY_RUN='${DRY_RUN}' backend node dist/scripts/checkRetentionPurge.js"
