@@ -14,8 +14,9 @@ import { authMiddleware, isAdmin, isManagerOrAdmin, normalizeRole, resolveUserPa
 import { authorizeJobSecret, jobAuthReply, JOB_RATE_LIMIT, DOWNLOAD_RATE_LIMIT, PLAYBACK_URL_TTL_MS, isAcceptableStoragePath, sanitizeErrorMessage } from './security';
 import { buildPostgresPoolConfig } from './db/poolConfig';
 import { buildRecordingSessionUpsert, mappingStatusForRecording, buildMovedStoragePath } from './db/recordingSessions';
-import { buildPurgeStatements, buildPurgeCountStatements, purgeRetentionDays, runRetentionPurge } from './db/purge';
+import { buildPurgeStatements, buildPurgeCountStatements, purgeRetentionDays, runRetentionPurgeBatched } from './db/purge';
 import { cleanupDuplicateRecordings, summarizeDuplicateCleanup, DuplicateCleanupResult } from './db/duplicateRecordings';
+import { cleanupOversizedVideos, DEFAULT_OVERSIZED_THRESHOLD_MB, BYTES_PER_MB, summarizeOversizedCleanup } from './db/oversizedVideos';
 import { normalizeTracker } from './omsguru/mappers';
 import { resolveSyncCreds, maskToken } from './omsguru/sync';
 import { createOMSGuruClient } from './omsguru/client';
@@ -781,14 +782,13 @@ function scheduleDuplicateRecordingCleanup(): void {
 }
 
 function scheduleRetentionPurge(): void {
-  // PR-14: deterministic weekly schedule — every Sunday at 20:00 IST.
-  // Override env vars: RETENTION_PURGE_DAY_OF_WEEK (0=Sun..6=Sat),
-  // RETENTION_PURGE_HOUR_IST (0..23), RETENTION_PURGE_INTERVAL_MINUTES
-  // (legacy hourly backstop, default 1440 = daily; 0 disables the
-  // deterministic run so only the interval-tick fires).
+  // Deterministic weekly schedule (Sunday 20:00 IST) PLUS daily interval
+  // backstop (default 1440 min = every 24h) so expired videos and sessions
+  // never pile up between weekly runs. Set RETENTION_PURGE_INTERVAL_MINUTES=0
+  // to run weekly-only.
   const configuredDay = Number(process.env.RETENTION_PURGE_DAY_OF_WEEK);
   const configuredHour = Number(process.env.RETENTION_PURGE_HOUR_IST);
-  const configuredIntervalMin = Number(process.env.RETENTION_PURGE_INTERVAL_MINUTES || '0');
+  const configuredIntervalMin = Number(process.env.RETENTION_PURGE_INTERVAL_MINUTES ?? '1440');
   const dayOfWeek = Number.isFinite(configuredDay)
     ? Math.min(6, Math.max(0, Math.floor(configuredDay)))
     : 0; // Sunday
@@ -796,8 +796,11 @@ function scheduleRetentionPurge(): void {
     ? Math.min(23, Math.max(0, Math.floor(configuredHour)))
     : 20; // 8 PM
   const istOffsetMs = 5.5 * 60 * 60 * 1000;
+  let purgeRunning = false;
 
   const run = async () => {
+    if (purgeRunning) return;
+    purgeRunning = true;
     try {
       const bucket = firebaseStorageBucket ? getStorage().bucket(firebaseStorageBucket) : null;
       const orgs = await pool.query<{ id: string }>(
@@ -805,16 +808,22 @@ function scheduleRetentionPurge(): void {
       );
       let totalVideos = 0, totalSessions = 0, totalOrphaned = 0, totalFailures = 0;
       for (const row of orgs.rows) {
-        const result = await runRetentionPurge(pool, bucket, { organizationId: row.id });
+        await applyRetentionPoliciesForOrganization(pool, row.id).catch((err) => {
+          console.warn(`[retention] policy sync failed for org ${row.id}:`, err);
+        });
+        const result = await runRetentionPurgeBatched(pool, bucket, { organizationId: row.id });
         totalVideos += result.videosDeleted;
         totalSessions += result.sessionsDeleted;
         totalOrphaned += result.videosOrphaned;
         totalFailures += result.failures;
       }
+      if (totalVideos > 0 || totalSessions > 0) {
+        storageUsageCache = null;
+      }
       console.log(
         `[retention] purge complete across ${orgs.rows.length} orgs: videos ${totalVideos} deleted, ${totalOrphaned} queued, sessions ${totalSessions} deleted, ${totalFailures} failures`
       );
-      // Audit log so every deterministic Sunday run shows up in the trail.
+      // Audit log so every scheduled run shows up in the trail.
       try {
         await pool.query(
           `INSERT INTO audit_logs (id, organization_id, user_id, action, resource, metadata, created_at)
@@ -835,6 +844,8 @@ function scheduleRetentionPurge(): void {
       }
     } catch (err) {
       console.error('[retention] purge failed:', err);
+    } finally {
+      purgeRunning = false;
     }
   };
 
@@ -1231,7 +1242,7 @@ server.post('/api/jobs/order-mappings/reconcile', { config: { rateLimit: JOB_RAT
        updated_at = NOW()
        FROM marketplace_retention_policies mrp
        WHERE mrp.organization_id = rs.organization_id
-         AND LOWER(mrp.marketplace) = LOWER(COALESCE(NULLIF(rs.marketplace, ''), 'Unassigned'))`
+         AND LOWER(BTRIM(mrp.marketplace)) = LOWER(COALESCE(NULLIF(BTRIM(rs.marketplace), ''), 'Unassigned'))`
     );
 
     await pool.query(
@@ -1239,11 +1250,12 @@ server.post('/api/jobs/order-mappings/reconcile', { config: { rateLimit: JOB_RAT
        SET retention_until = CASE
          WHEN mrp.video_retention_days IS NULL THEN NULL
          ELSE rs.created_at + (mrp.video_retention_days * INTERVAL '1 day')
-       END
+       END,
+       updated_at = NOW()
        FROM recording_sessions rs
        JOIN marketplace_retention_policies mrp
          ON mrp.organization_id = rs.organization_id
-        AND LOWER(mrp.marketplace) = LOWER(COALESCE(NULLIF(rs.marketplace, ''), 'Unassigned'))
+        AND LOWER(BTRIM(mrp.marketplace)) = LOWER(COALESCE(NULLIF(BTRIM(rs.marketplace), ''), 'Unassigned'))
        WHERE va.recording_session_id = rs.id`
     );
 
@@ -1270,14 +1282,45 @@ server.post('/api/jobs/retention-purge', { config: { rateLimit: JOB_RATE_LIMIT }
 
   try {
     const counts: Record<string, number> = {};
-    const statements = dryRun
-      ? buildPurgeCountStatements(mappingDays, auditDays)
-      : buildPurgeStatements(mappingDays, auditDays);
+    if (dryRun) {
+      const statements = buildPurgeCountStatements(mappingDays, auditDays);
+      for (const statement of statements) {
+        const res = await pool.query(statement.text, statement.values);
+        counts[statement.key] = Number(res.rows[0]?.count || 0);
+      }
+      return { dryRun, mappingDays, auditDays, wouldDelete: counts };
+    }
+
+    const bucket = firebaseStorageBucket ? getStorage().bucket(firebaseStorageBucket) : null;
+    const orgs = await pool.query<{ id: string }>(`SELECT id FROM organizations WHERE active = TRUE`);
+    let videosDeleted = 0, videosOrphaned = 0, sessionsDeletedFromPurge = 0, failures = 0;
+    for (const row of orgs.rows) {
+      await applyRetentionPoliciesForOrganization(pool, row.id).catch(() => undefined);
+      const res = await runRetentionPurgeBatched(pool, bucket, { organizationId: row.id });
+      videosDeleted += res.videosDeleted;
+      videosOrphaned += res.videosOrphaned;
+      sessionsDeletedFromPurge += res.sessionsDeleted;
+      failures += res.failures;
+    }
+    if (videosDeleted > 0) {
+      storageUsageCache = null;
+    }
+
+    const statements = buildPurgeStatements(mappingDays, auditDays);
     for (const statement of statements) {
       const res = await pool.query(statement.text, statement.values);
-      counts[statement.key] = dryRun ? Number(res.rows[0]?.count || 0) : res.rowCount || 0;
+      counts[statement.key] = res.rowCount || 0;
     }
-    return { dryRun, mappingDays, auditDays, [dryRun ? 'wouldDelete' : 'deleted']: counts };
+    counts.videos = videosDeleted;
+    counts.sessions = (counts.sessions || 0) + sessionsDeletedFromPurge;
+    return {
+      dryRun,
+      mappingDays,
+      auditDays,
+      deleted: counts,
+      videosOrphaned,
+      failures,
+    };
   } catch (err) {
     console.error(err);
     return reply.status(500).send({ error: 'Failed to run retention purge' });
@@ -1873,6 +1916,9 @@ interface StorageUsage {
   fileCount: number;
   bytes: number;
   formatted: string;
+  oversizedCount?: number;
+  oversizedBytes?: number;
+  oversizedFormatted?: string;
   error?: string;
 }
 
@@ -1889,14 +1935,28 @@ async function computeFirebaseStorageUsage(): Promise<StorageUsage> {
   try {
     const bucket = getStorage().bucket(firebaseStorageBucket);
     const [files] = await bucket.getFiles({ prefix: 'packing-videos/' });
-    const bytes = files.reduce((sum, file) => sum + Number(file.metadata.size || 0), 0);
+    const oversizedThresholdBytes = DEFAULT_OVERSIZED_THRESHOLD_MB * BYTES_PER_MB;
+    let bytes = 0;
+    let oversizedCount = 0;
+    let oversizedBytes = 0;
+    for (const file of files) {
+      const size = Number(file.metadata.size || 0);
+      bytes += size;
+      if (size > oversizedThresholdBytes) {
+        oversizedCount += 1;
+        oversizedBytes += size;
+      }
+    }
 
     return {
       status: 'OK',
       bucket: bucket.name,
       fileCount: files.length,
       bytes,
-      formatted: formatBytes(bytes)
+      formatted: formatBytes(bytes),
+      oversizedCount,
+      oversizedBytes,
+      oversizedFormatted: formatBytes(oversizedBytes),
     };
   } catch (err) {
     return {
@@ -2004,6 +2064,7 @@ async function ensureRuntimeTables() {
   await pool.query(`ALTER TABLE video_assets ADD COLUMN IF NOT EXISTS duration_ms BIGINT`);
   await pool.query(`ALTER TABLE video_assets ADD COLUMN IF NOT EXISTS review_status VARCHAR(50) DEFAULT 'none'`);
   await pool.query(`ALTER TABLE video_assets ADD COLUMN IF NOT EXISTS retention_until TIMESTAMPTZ`);
+  await pool.query(`ALTER TABLE video_assets ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT NOW()`);
   await pool.query(`ALTER TABLE organization_members ADD COLUMN IF NOT EXISTS default_station_id UUID REFERENCES stations(id) ON DELETE SET NULL`);
   await pool.query(`ALTER TABLE organizations ADD COLUMN IF NOT EXISTS active BOOLEAN DEFAULT TRUE`);
   await pool.query(`ALTER TABLE audit_logs ADD COLUMN IF NOT EXISTS metadata JSONB`);
@@ -2618,7 +2679,7 @@ async function applyRetentionPoliciesForOrganization(
      FROM marketplace_retention_policies mrp
      WHERE rs.organization_id = $1
        AND mrp.organization_id = rs.organization_id
-       AND LOWER(mrp.marketplace) = LOWER(COALESCE(NULLIF(rs.marketplace, ''), 'Unassigned'))
+       AND LOWER(BTRIM(mrp.marketplace)) = LOWER(COALESCE(NULLIF(BTRIM(rs.marketplace), ''), 'Unassigned'))
        ${recordingFilter}`,
     params
   );
@@ -2628,11 +2689,12 @@ async function applyRetentionPoliciesForOrganization(
      SET retention_until = CASE
        WHEN mrp.video_retention_days IS NULL THEN NULL
        ELSE rs.created_at + (mrp.video_retention_days * INTERVAL '1 day')
-     END
+     END,
+     updated_at = NOW()
      FROM recording_sessions rs
      JOIN marketplace_retention_policies mrp
        ON mrp.organization_id = rs.organization_id
-      AND LOWER(mrp.marketplace) = LOWER(COALESCE(NULLIF(rs.marketplace, ''), 'Unassigned'))
+      AND LOWER(BTRIM(mrp.marketplace)) = LOWER(COALESCE(NULLIF(BTRIM(rs.marketplace), ''), 'Unassigned'))
      WHERE va.recording_session_id = rs.id
        AND va.organization_id = $1
        ${recordingFilter}`,
@@ -2957,9 +3019,9 @@ server.register(async (protectedRoutes) => {
             id, organization_id, recording_session_id,
             storage_provider, storage_bucket, storage_path, mime_type, size_bytes,
             width, height, fps, duration_ms, upload_status, uploaded_at,
-            verified_at, retention_until
+            verified_at, retention_until, updated_at
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, to_timestamp($14 / 1000.0), NULL, NULL)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, to_timestamp($14 / 1000.0), NULL, NULL, NOW())
            ON CONFLICT (id) DO UPDATE SET
             recording_session_id = EXCLUDED.recording_session_id,
             storage_provider = EXCLUDED.storage_provider,
@@ -2974,7 +3036,8 @@ server.register(async (protectedRoutes) => {
             upload_status = EXCLUDED.upload_status,
             uploaded_at = EXCLUDED.uploaded_at,
             verified_at = COALESCE(EXCLUDED.verified_at, video_assets.verified_at),
-            retention_until = COALESCE(EXCLUDED.retention_until, video_assets.retention_until)
+            retention_until = COALESCE(EXCLUDED.retention_until, video_assets.retention_until),
+            updated_at = NOW()
            WHERE video_assets.organization_id = EXCLUDED.organization_id`,
           [
             id, user.organization_id, id,
@@ -3504,7 +3567,7 @@ server.register(async (protectedRoutes) => {
           const bucket = getStorage().bucket(firebaseStorageBucket);
           await bucket.file(existing.rows[0].storage_path).move(newPath);
           await pool.query(
-            `UPDATE video_assets SET storage_path = $1 WHERE recording_session_id = $2 AND organization_id = $3`,
+            `UPDATE video_assets SET storage_path = $1, updated_at = NOW() WHERE recording_session_id = $2 AND organization_id = $3`,
             [newPath, id, user.organization_id]
           );
           moved = true;
@@ -4772,12 +4835,16 @@ server.register(async (protectedRoutes) => {
       const query = req.query as { limit?: string };
       const limit = Math.max(1, Math.min(2000, Number(query.limit) || 200));
       const bucket = firebaseStorageBucket ? getStorage().bucket(firebaseStorageBucket) : null;
+      await applyRetentionPoliciesForOrganization(pool, user.organization_id);
       // Scoped to the calling admin's org so a single admin cannot reach
       // into another org's expired data through this endpoint.
-      const result = await runRetentionPurge(pool, bucket, {
+      const result = await runRetentionPurgeBatched(pool, bucket, {
         organizationId: user.organization_id,
-        limit
+        batchSize: limit,
       });
+      if (result.videosDeleted > 0) {
+        storageUsageCache = null;
+      }
       try {
         await pool.query(
           `INSERT INTO audit_logs (id, organization_id, user_id, action, resource, metadata, created_at)
@@ -4792,6 +4859,71 @@ server.register(async (protectedRoutes) => {
     } catch (err) {
       console.error('[retention] manual purge failed:', err);
       return reply.status(500).send({ error: 'Retention purge failed' });
+    }
+  });
+
+  // Audit or clean up oversized (> 250 MB) videos in Firebase Storage for this org.
+  protectedRoutes.get('/api/admin/oversized-videos/preview', async (req, reply) => {
+    const user = (req as any).user;
+    if (!isAdmin(user)) return reply.status(403).send({ error: 'Admin access required' });
+    if (!firebaseStorageBucket) return reply.status(503).send({ error: 'Firebase Storage is not configured' });
+    try {
+      const query = req.query as { thresholdMb?: string; requireAlternate?: string };
+      const thresholdMb = query.thresholdMb ? Number(query.thresholdMb) : DEFAULT_OVERSIZED_THRESHOLD_MB;
+      const requireAlternate = query.requireAlternate === 'true' || query.requireAlternate === '1';
+      const bucket = getStorage().bucket(firebaseStorageBucket);
+      const result = await cleanupOversizedVideos(pool, bucket as any, {
+        organizationId: user.organization_id,
+        thresholdMb,
+        dryRun: true,
+        keepHeld: true,
+        requireAlternate,
+      });
+      return result;
+    } catch (err) {
+      console.error('[oversized] preview failed:', err);
+      return reply.status(500).send({ error: 'Oversized video preview failed' });
+    }
+  });
+
+  protectedRoutes.post('/api/admin/oversized-videos/cleanup', async (req, reply) => {
+    const user = (req as any).user;
+    if (!isAdmin(user)) return reply.status(403).send({ error: 'Admin access required' });
+    if (!firebaseStorageBucket) return reply.status(503).send({ error: 'Firebase Storage is not configured' });
+    try {
+      const body = (req.body || {}) as { thresholdMb?: number; requireAlternate?: boolean };
+      const thresholdMb = body.thresholdMb ? Number(body.thresholdMb) : DEFAULT_OVERSIZED_THRESHOLD_MB;
+      const requireAlternate = Boolean(body.requireAlternate);
+      const bucket = getStorage().bucket(firebaseStorageBucket);
+      const result = await cleanupOversizedVideos(pool, bucket as any, {
+        organizationId: user.organization_id,
+        thresholdMb,
+        dryRun: false,
+        keepHeld: true,
+        requireAlternate,
+      });
+      if (result.deletedCount > 0) {
+        storageUsageCache = null;
+      }
+      await pool.query(
+        `INSERT INTO audit_logs (id, organization_id, user_id, action, resource, metadata, created_at)
+         VALUES (gen_random_uuid(), $1, $2, 'OVERSIZED_VIDEO_CLEANUP', 'admin', $3::jsonb, NOW())`,
+        [
+          user.organization_id,
+          user.user_id,
+          JSON.stringify({
+            summary: summarizeOversizedCleanup(result),
+            thresholdMb: result.thresholdMb,
+            deletedCount: result.deletedCount,
+            deletedBytes: result.deletedBytes,
+            keptHeldCount: result.keptHeldCount,
+          }),
+        ]
+      ).catch((err) => console.warn('[oversized] audit log insert failed:', err instanceof Error ? err.message : err));
+      return { success: true, ...result };
+    } catch (err) {
+      console.error('[oversized] cleanup failed:', err);
+      return reply.status(500).send({ error: 'Oversized video cleanup failed' });
     }
   });
 
@@ -4837,12 +4969,13 @@ server.register(async (protectedRoutes) => {
       // joining the live video_assets (or surviving path segments) to the
       // caller's organization. Anything not resolvable to a tenant is
       // excluded from the count.
-      const [videos, sessions, pending] = await Promise.all([
+      const [videos, sessions, pending, lastRun] = await Promise.all([
         pool.query<{ count: string }>(
           `SELECT COUNT(*)::text as count FROM video_assets
            WHERE retention_until IS NOT NULL
              AND retention_until < NOW()
              AND COALESCE(legal_hold, FALSE) = FALSE
+             AND COALESCE(review_status, 'none') <> 'disputed'
              AND organization_id = $1`,
           [user.organization_id]
         ),
@@ -4851,6 +4984,16 @@ server.register(async (protectedRoutes) => {
            WHERE data_retention_until IS NOT NULL
              AND data_retention_until < NOW()
              AND COALESCE(legal_hold, FALSE) = FALSE
+             AND NOT EXISTS (
+               SELECT 1 FROM video_assets va
+               WHERE va.recording_session_id = recording_sessions.id
+                 AND (
+                   va.retention_until IS NULL
+                   OR va.retention_until >= NOW()
+                   OR COALESCE(va.legal_hold, FALSE) = TRUE
+                   OR COALESCE(va.review_status, 'none') = 'disputed'
+                 )
+             )
              AND organization_id = $1`,
           [user.organization_id]
         ),
@@ -4862,11 +5005,29 @@ server.register(async (protectedRoutes) => {
                OR psd.storage_path LIKE $2`,
           [user.organization_id, `packing-videos/${user.organization_id}/%`]
         ),
+        pool.query<{ created_at: string; resource: string; metadata: any }>(
+          `SELECT created_at, resource, metadata
+           FROM audit_logs
+           WHERE action = 'RETENTION_PURGE'
+             AND (organization_id = $1 OR organization_id IS NULL)
+           ORDER BY created_at DESC
+           LIMIT 1`,
+          [user.organization_id]
+        ),
       ]);
+      const intervalMinutes = Number(process.env.RETENTION_PURGE_INTERVAL_MINUTES ?? '1440');
       return {
         videos: Number(videos.rows[0]?.count ?? 0),
         sessions: Number(sessions.rows[0]?.count ?? 0),
         pendingDeletions: Number(pending.rows[0]?.count ?? 0),
+        scheduleIntervalMinutes: Number.isFinite(intervalMinutes) ? intervalMinutes : 1440,
+        lastRun: lastRun.rows[0]
+          ? {
+              at: lastRun.rows[0].created_at,
+              source: lastRun.rows[0].resource,
+              metadata: lastRun.rows[0].metadata ?? null,
+            }
+          : null,
       };
     } catch (err) {
       console.error('[retention] preview failed:', err);
@@ -5111,7 +5272,7 @@ server.register(async (protectedRoutes) => {
 
     try {
       const updateRes = await pool.query(
-        'UPDATE video_assets SET review_status = $1 WHERE id = $2 AND organization_id = $3',
+        'UPDATE video_assets SET review_status = $1, updated_at = NOW() WHERE id = $2 AND organization_id = $3',
         [normalizedStatus, id, user.organization_id]
       );
       if (updateRes.rowCount === 0) {

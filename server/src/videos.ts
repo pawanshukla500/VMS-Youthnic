@@ -38,6 +38,8 @@ export function formatVideoRow(row: any): any {
     status: uploadStatus,
     url: `/videos/${row.id}`,
     storagePath: row.storage_path,
+    sizeBytes: row.size_bytes != null ? Number(row.size_bytes) : null,
+    updatedAt: row.updated_at ?? null,
     videoRetentionUntil: row.retention_until,
     dataRetentionUntil: row.data_retention_until,
     reviewStatus: row.review_status || 'none',

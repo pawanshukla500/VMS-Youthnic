@@ -14,6 +14,7 @@ import { normalizeScannedId, isDuplicateScan, classifyScan } from '../utils/scan
 import { resolveOrderContext, OrderContext, isBlockedOrderStatus, shouldAutoRefreshOrder, mergeRefreshedOrder, ORDER_REFRESH_MS } from '../utils/orderContext';
 import { isManagerOrAdminRole } from '../utils/roles';
 import { VIDEO_BITRATE_BPS, MIN_RECORDING_HEIGHT, pickRecordingBitrate } from '../utils/videoQueue';
+import { MAX_RECORDING_SIZE_BYTES, MAX_RECORDING_SIZE_MB, RecordingSizeMonitor } from '../utils/recordingSizeLimit';
 import toast from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
 import { SafeImage } from '../components/ui';
@@ -225,20 +226,34 @@ export default function PackingStation() {
       )
     : null;
 
-  const processQueueWithFreshToken = async () => {
+  const processQueueWithFreshToken = async (forceRefresh = false) => {
     if (!currentUser || !workerRef.current) return;
     const user = currentUser;
     const orgId = organizationId || '';
     const worker = workerRef.current;
     const requestedScopeKey = uploadIdentityScopeKey;
-    const token = await user.getIdToken(true);
+    let token = '';
+    try {
+      token = await user.getIdToken(forceRefresh);
+    } catch {
+      if (forceRefresh) {
+        try {
+          token = await user.getIdToken(false);
+        } catch {
+          // Worker keeps its existing token and retries on its next tick.
+        }
+      }
+    }
     if (
       !isUploadScopeCurrent(uploadIdentityScopeRef.current, requestedScopeKey)
       || workerRef.current !== worker
       || currentUser !== user
       || (organizationId || '') !== orgId
     ) return;
-    worker.postMessage({ type: 'PROCESS_QUEUE', payload: { token, orgId, userEmail: user.email || '' } });
+    worker.postMessage({
+      type: 'PROCESS_QUEUE',
+      payload: { ...(token ? { token } : {}), orgId, userEmail: user.email || '' }
+    });
   };
 
   // Barcode scanners type as keyboards: keep keystrokes landing in the scan
@@ -268,7 +283,7 @@ export default function PackingStation() {
         // Desktop app: the uploaded video's disk copy is no longer needed.
         if (e.data.type === 'UPLOAD_SUCCESS') void pruneDesktopMirror();
       } else if (e.data.type === 'AUTH_REQUIRED') {
-        void processQueueWithFreshToken();
+        void processQueueWithFreshToken(true);
       }
     };
     const worker = acquireUploadWorker(onWorkerMessage);
@@ -643,6 +658,11 @@ export default function PackingStation() {
     }
 
     // Each 2-second chunk is one small write (never a rewrite of the video).
+    // Auto-stop at 150 MB so a station left recording unattended never uploads
+    // runaway multi-hundred-MB files; the recording is finalized and queued
+    // immediately with its tracking/order context intact.
+    const sizeMonitor = new RecordingSizeMonitor(MAX_RECORDING_SIZE_BYTES);
+    let autoStoppedBySizeLimit = false;
     mediaRecorder.ondataavailable = (e) => {
       if (e.data.size > 0) {
         const seq = chunkSeq++;
@@ -656,6 +676,21 @@ export default function PackingStation() {
               toast.error('Part of this video could not be saved (browser storage). Finish the parcel and check its video.', { duration: 8000 });
             }
           });
+
+        const sizeCheck = sizeMonitor.recordChunk(e.data.size);
+        if (sizeCheck.shouldAutoStop) {
+          autoStoppedBySizeLimit = true;
+          if (mediaRecorderRef.current === mediaRecorder) {
+            void stopRecording({ flushChunk: false });
+          } else if (mediaRecorder.state !== 'inactive') {
+            requestedStopsRef.current.add(mediaRecorder);
+            try {
+              mediaRecorder.stop();
+            } catch (stopErr) {
+              console.error('Failed to auto-stop oversized recording:', stopErr);
+            }
+          }
+        }
       }
     };
 
@@ -680,6 +715,15 @@ export default function PackingStation() {
           `Recording stopped by itself${reason ? ` (${reason})` : ''}. The video so far is saved — check the camera, then scan the parcel again.`,
           { duration: 10000 }
         );
+      } else if (autoStoppedBySizeLimit) {
+        setIsRecording(false);
+        setRecordingStartedAt(null);
+        playErrorBeep();
+        toast.error(
+          `Recording for ${newTrackingId || 'parcel'} reached ${MAX_RECORDING_SIZE_MB} MB and auto-stopped — uploading to server automatically.`,
+          { id: `size-limit-${recordId}`, duration: 10000 }
+        );
+        focusScanInput();
       }
       const statsPromise: Promise<RecordingStats | null> = session ? session.stop().catch(() => null) : Promise.resolve(null);
       if (activeSessionIdRef.current === sessionId) {
@@ -746,7 +790,7 @@ export default function PackingStation() {
 
           await clearActiveRecording(recordId);
           updatePendingCount();
-          processQueueWithFreshToken();
+          void processQueueWithFreshToken(false);
         }))
         .then(() => undefined)
         .catch((err) => console.error('Failed to save the finished recording (crash recovery will retry):', err))
@@ -764,22 +808,26 @@ export default function PackingStation() {
     return true;
   };
 
-  const stopRecording = () => {
+  const stopRecording = (options?: { flushChunk?: boolean }) => {
+    if (stopRecordingPromiseRef.current) {
+      return stopRecordingPromiseRef.current;
+    }
     if (!mediaRecorderRef.current || mediaRecorderRef.current.state === 'inactive') {
       return Promise.resolve();
     }
 
-    if (!stopRecordingPromiseRef.current) {
-      stopRecordingPromiseRef.current = new Promise<void>((resolve) => {
-        resolveStopRecordingRef.current = resolve;
-      });
-    }
+    stopRecordingPromiseRef.current = new Promise<void>((resolve) => {
+      resolveStopRecordingRef.current = resolve;
+    });
 
     try {
       requestedStopsRef.current.add(mediaRecorderRef.current);
-      mediaRecorderRef.current.requestData();
+      if (options?.flushChunk !== false) {
+        mediaRecorderRef.current.requestData();
+      }
       mediaRecorderRef.current.stop();
       setIsRecording(false);
+      setRecordingStartedAt(null);
     } catch (err) {
       console.error("Failed to stop recording:", err);
       resolveStopRecordingRef.current?.();
@@ -916,6 +964,9 @@ export default function PackingStation() {
 
       transitionQueue.current = transitionQueue.current.then(async () => {
         try {
+          if (stopRecordingPromiseRef.current) {
+            await stopRecordingPromiseRef.current;
+          }
           if (activeSessionIdRef.current) {
             // Scanner double-read of the parcel already being recorded:
             // keep the single session instead of splitting its video in two.

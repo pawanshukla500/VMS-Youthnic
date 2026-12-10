@@ -4,6 +4,7 @@ import {
   buildPurgeCountStatements,
   purgeRetentionDays,
   runRetentionPurge,
+  runRetentionPurgeBatched,
   StorageBucketLike
 } from '../db/purge';
 
@@ -26,11 +27,12 @@ describe('buildPurgeStatements', () => {
     expect(statements[2].values).toEqual([]);
     expect(statements[4].text).toContain('30 days');
 
-    // PR-02: legacy cron path now drops expired sessions too.
+    // PR-02: legacy cron path now drops expired sessions too, guarded by NOT EXISTS on video_assets.
     const sessions = statements[5];
     expect(sessions.text).toContain('recording_sessions');
     expect(sessions.text).toContain('data_retention_until');
     expect(sessions.text).toContain('legal_hold');
+    expect(sessions.text).toContain('NOT EXISTS');
     expect(sessions.text).toMatch(/DELETE/i);
   });
 
@@ -286,5 +288,64 @@ describe('PR-02 runRetentionPurge', () => {
     expect(updates).toHaveLength(1);
     expect(updates[0].id).toBe(99);
     expect(updates[0].error).toContain('still rate limited');
+  });
+
+  it('purges expired video_assets BEFORE recording_sessions so CASCADE never orphans Storage bytes', async () => {
+    const sqlOrder: string[] = [];
+    const fakeBucket: StorageBucketLike = {
+      file: () => ({ delete: async () => [{ status: 'ok' }] }),
+    };
+    const fakePool = {
+      query: async (sql: string) => {
+        sqlOrder.push(sql);
+        if (/SELECT id, storage_path, organization_id FROM video_assets/i.test(sql)) {
+          return {
+            rowCount: 1,
+            rows: [{ id: 'v1', storage_path: 'packing-videos/o/v1.mp4', organization_id: 'o' }],
+          };
+        }
+        return { rowCount: 1, rows: [] };
+      },
+    } as any;
+
+    await runRetentionPurge(fakePool, fakeBucket);
+    const videoDelIdx = sqlOrder.findIndex((s) => /^DELETE FROM video_assets/i.test(s));
+    const sessionDelIdx = sqlOrder.findIndex((s) => /^DELETE FROM recording_sessions/i.test(s));
+    expect(videoDelIdx).toBeGreaterThan(-1);
+    expect(sessionDelIdx).toBeGreaterThan(videoDelIdx);
+    expect(sqlOrder[sessionDelIdx]).toContain('NOT EXISTS');
+    expect(sqlOrder.find((s) => /SELECT id, storage_path, organization_id FROM video_assets/i.test(s))).toContain("review_status, 'none') <> 'disputed'");
+  });
+
+  it('runRetentionPurgeBatched drains multiple batches until fewer than batchSize remain', async () => {
+    let videoBatches = 0;
+    const fakeBucket: StorageBucketLike = {
+      file: () => ({ delete: async () => [{ status: 'ok' }] }),
+    };
+    const fakePool = {
+      query: async (sql: string) => {
+        if (/SELECT id, storage_path, organization_id FROM video_assets/i.test(sql)) {
+          videoBatches += 1;
+          if (videoBatches === 1) {
+            return {
+              rowCount: 2,
+              rows: [
+                { id: 'v1', storage_path: 'packing-videos/o/1.mp4', organization_id: 'o' },
+                { id: 'v2', storage_path: 'packing-videos/o/2.mp4', organization_id: 'o' },
+              ],
+            };
+          }
+          return {
+            rowCount: 1,
+            rows: [{ id: 'v3', storage_path: 'packing-videos/o/3.mp4', organization_id: 'o' }],
+          };
+        }
+        return { rowCount: 1, rows: [] };
+      },
+    } as any;
+
+    const total = await runRetentionPurgeBatched(fakePool, fakeBucket, { batchSize: 2, maxBatches: 5 });
+    expect(videoBatches).toBe(2);
+    expect(total.videosDeleted).toBe(3);
   });
 });

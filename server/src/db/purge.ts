@@ -68,7 +68,11 @@ export function buildPurgeStatements(mappingRetentionDays: number, auditRetentio
       text: `DELETE FROM recording_sessions
              WHERE data_retention_until IS NOT NULL
                AND data_retention_until < NOW()
-               AND COALESCE(legal_hold, FALSE) = FALSE`,
+               AND COALESCE(legal_hold, FALSE) = FALSE
+               AND NOT EXISTS (
+                 SELECT 1 FROM video_assets va
+                 WHERE va.recording_session_id = recording_sessions.id
+               )`,
       values: [],
     },
   ];
@@ -110,7 +114,8 @@ export function buildPurgeCountStatements(mappingRetentionDays: number, auditRet
       text: `SELECT COUNT(*) as count FROM video_assets
              WHERE retention_until IS NOT NULL
                AND retention_until < NOW()
-               AND COALESCE(legal_hold, FALSE) = FALSE`,
+               AND COALESCE(legal_hold, FALSE) = FALSE
+               AND COALESCE(review_status, 'none') <> 'disputed'`,
       values: [],
     },
     {
@@ -118,7 +123,17 @@ export function buildPurgeCountStatements(mappingRetentionDays: number, auditRet
       text: `SELECT COUNT(*) as count FROM recording_sessions
              WHERE data_retention_until IS NOT NULL
                AND data_retention_until < NOW()
-               AND COALESCE(legal_hold, FALSE) = FALSE`,
+               AND COALESCE(legal_hold, FALSE) = FALSE
+               AND NOT EXISTS (
+                 SELECT 1 FROM video_assets va
+                 WHERE va.recording_session_id = recording_sessions.id
+                   AND (
+                     va.retention_until IS NULL
+                     OR va.retention_until >= NOW()
+                     OR COALESCE(va.legal_hold, FALSE) = TRUE
+                     OR COALESCE(va.review_status, 'none') = 'disputed'
+                   )
+               )`,
       values: [],
     },
   ];
@@ -207,13 +222,77 @@ export async function runRetentionPurge(
     }
   }
 
-  // Phase 1: drop expired recording_sessions (no Storage side effect).
+  // Phase 1: walk expired video_assets FIRST so their Firebase Storage files
+  // are deleted before recording_sessions can CASCADE-delete video_assets.
+  // Videos under legal hold or active dispute are never auto-purged.
+  if (bucket) {
+    const expired = await pool.query<{
+      id: string;
+      storage_path: string;
+      organization_id: string;
+    }>(
+      `SELECT id, storage_path, organization_id FROM video_assets
+       WHERE retention_until IS NOT NULL
+         AND retention_until < NOW()
+         AND COALESCE(legal_hold, FALSE) = FALSE
+         AND COALESCE(review_status, 'none') <> 'disputed'
+         ${orgFilterVideo}
+       LIMIT $1`,
+      selectParams
+    );
+    result.videosScanned = expired.rowCount ?? 0;
+
+    const queue = [...expired.rows];
+    const workers: Array<Promise<void>> = [];
+    for (let i = 0; i < concurrency; i += 1) {
+      workers.push(
+        (async () => {
+          while (queue.length > 0) {
+            const row = queue.shift();
+            if (!row) return;
+            try {
+              if (row.storage_path) {
+                await bucket.file(row.storage_path).delete({ ignoreNotFound: true });
+              }
+              await pool.query(`DELETE FROM video_assets WHERE id = $1`, [row.id]);
+              result.videosDeleted += 1;
+            } catch (err) {
+              console.error(
+                `[retention] Storage delete failed for video_assets.id=${row.id}; queuing retry:`,
+                err
+              );
+              try {
+                await pool.query(
+                  `INSERT INTO pending_storage_deletions (storage_path, video_asset_id, last_error)
+                   VALUES ($1, $2, $3)`,
+                  [row.storage_path, row.id, String((err as Error)?.message ?? err).slice(0, 500)]
+                );
+                result.videosOrphaned += 1;
+              } catch (insertErr) {
+                console.error('[retention] pending_storage_deletions insert failed:', insertErr);
+                result.failures += 1;
+              }
+            }
+          }
+        })()
+      );
+    }
+    await Promise.all(workers);
+  }
+
+  // Phase 2: drop expired recording_sessions only after their video_assets
+  // are gone. Without NOT EXISTS, ON DELETE CASCADE would wipe video_assets
+  // before Firebase Storage bytes are deleted.
   try {
     const sessionRes = await pool.query(
       `DELETE FROM recording_sessions
        WHERE data_retention_until IS NOT NULL
          AND data_retention_until < NOW()
          AND COALESCE(legal_hold, FALSE) = FALSE
+         AND NOT EXISTS (
+           SELECT 1 FROM video_assets va
+           WHERE va.recording_session_id = recording_sessions.id
+         )
          ${orgFilterSession}`,
       deleteParams
     );
@@ -223,63 +302,46 @@ export async function runRetentionPurge(
     result.failures += 1;
   }
 
-  if (!bucket) {
-    // No Firebase bucket available (dev / misconfigured) — skip bytes.
-    return result;
-  }
-
-  // Phase 2: walk expired video_assets.
-  const expired = await pool.query<{
-    id: string;
-    storage_path: string;
-    organization_id: string;
-  }>(
-    `SELECT id, storage_path, organization_id FROM video_assets
-     WHERE retention_until IS NOT NULL
-       AND retention_until < NOW()
-       AND COALESCE(legal_hold, FALSE) = FALSE
-       ${orgFilterVideo}
-     LIMIT $1`,
-    selectParams
-  );
-  result.videosScanned = expired.rowCount ?? 0;
-
-  const queue = [...expired.rows];
-  const workers: Array<Promise<void>> = [];
-  for (let i = 0; i < concurrency; i += 1) {
-    workers.push(
-      (async () => {
-        while (queue.length > 0) {
-          const row = queue.shift();
-          if (!row) return;
-          try {
-            await bucket.file(row.storage_path).delete({ ignoreNotFound: true });
-            await pool.query(`DELETE FROM video_assets WHERE id = $1`, [row.id]);
-            result.videosDeleted += 1;
-          } catch (err) {
-            console.error(
-              `[retention] Storage delete failed for video_assets.id=${row.id}; queuing retry:`,
-              err
-            );
-            try {
-              await pool.query(
-                `INSERT INTO pending_storage_deletions (storage_path, video_asset_id, last_error)
-                 VALUES ($1, $2, $3)`,
-                [row.storage_path, row.id, String((err as Error)?.message ?? err).slice(0, 500)]
-              );
-              result.videosOrphaned += 1;
-            } catch (insertErr) {
-              console.error('[retention] pending_storage_deletions insert failed:', insertErr);
-              result.failures += 1;
-            }
-          }
-        }
-      })()
-    );
-  }
-  await Promise.all(workers);
-
   return result;
+}
+
+/**
+ * Drain expired videos and sessions in bounded batches so a large backlog
+ * (e.g. >200 videos) clears in one scheduled or manual run instead of stalling.
+ */
+export async function runRetentionPurgeBatched(
+  pool: Pool,
+  bucket: StorageBucketLike | null,
+  options: { organizationId?: string | null; batchSize?: number; maxBatches?: number; concurrency?: number } = {}
+): Promise<RetentionPurgeResult> {
+  const batchSize = Math.max(1, Math.min(2000, Math.floor(options.batchSize ?? 200)));
+  const maxBatches = Math.max(1, Math.min(50, Math.floor(options.maxBatches ?? 25)));
+  const total: RetentionPurgeResult = {
+    videosScanned: 0,
+    videosDeleted: 0,
+    videosOrphaned: 0,
+    sessionsDeleted: 0,
+    failures: 0,
+  };
+
+  for (let batch = 0; batch < maxBatches; batch += 1) {
+    const step = await runRetentionPurge(pool, bucket, {
+      organizationId: options.organizationId,
+      limit: batchSize,
+      concurrency: options.concurrency,
+    });
+    total.videosScanned += step.videosScanned;
+    total.videosDeleted += step.videosDeleted;
+    total.videosOrphaned += step.videosOrphaned;
+    total.sessionsDeleted += step.sessionsDeleted;
+    total.failures += step.failures;
+
+    if (step.videosScanned < batchSize || (step.videosDeleted === 0 && step.videosOrphaned === 0)) {
+      break;
+    }
+  }
+
+  return total;
 }
 
 export function purgeRetentionDays(value: unknown, fallback: number): number {

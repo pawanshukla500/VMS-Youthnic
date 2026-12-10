@@ -3,8 +3,11 @@
  * Target: 2K MP4 recording.
  */
 
+import { MAX_RECORDING_SIZE_MB, MAX_RECORDING_SIZE_BYTES } from './recordingSizeLimit';
+
+export { MAX_RECORDING_SIZE_MB, MAX_RECORDING_SIZE_BYTES };
 export const VIDEO_SIZE_WARN_MB = 100;
-export const VIDEO_SIZE_HIGH_MB = 200;
+export const VIDEO_SIZE_HIGH_MB = MAX_RECORDING_SIZE_MB;
 
 export const CAMERA_CONSTRAINT_PROFILES = [
   {

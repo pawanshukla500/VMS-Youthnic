@@ -120,7 +120,23 @@ docker-compose -f docker-compose.hostinger.yml up --build
   software-encode work and many webcams run 2K at ~15 fps), floor 720p
   (`MIN_RECORDING_HEIGHT`); bitrate from `pickRecordingBitrate` (videoQueue).
   Video-only, no audio by policy. Client sends actual output dims; server
-  falls back to 1920x1080.
+  falls back to 1920x1080. Live recordings auto-stop at 150 MB
+  (`MAX_RECORDING_SIZE_MB`, `RecordingSizeMonitor` in `recordingSizeLimit.ts`)
+  and immediately finalize + upload to Firebase Storage + `/api/videos/upload`
+  so an unattended station never uploads >250 MB files.
+- Oversized (> 250 MB) Firebase Storage audit/cleanup:
+  `server/src/db/oversizedVideos.ts`, CLI `cleanupOversizedVideos.ts`,
+  workflow `.github/workflows/oversized-videos-cleanup.yml`, and admin routes
+  `GET /api/admin/oversized-videos/preview` + `POST /api/admin/oversized-videos/cleanup`.
+  Keeps videos with `legal_hold`, `disputed`, active share links, or Ajio WFR
+  and deletes unheld >250 MB files cleanly (Storage first, then DB rows).
+- Retention auto-delete (`server/src/db/purge.ts`, `scheduleRetentionPurge`):
+  deletes expired `video_assets` (Storage first, then DB) BEFORE expired
+  `recording_sessions` (`NOT EXISTS` guard prevents `ON DELETE CASCADE`
+  from orphaning Storage bytes), holds `legal_hold` and `disputed` videos,
+  drains in batches (`runRetentionPurgeBatched`), and runs daily
+  (`RETENTION_PURGE_INTERVAL_MINUTES` default 1440) plus the Sunday 20:00 IST
+  schedule.
 - Watermark pipeline (`client/src/utils/canvasWatermarker.ts`): NEVER go
   back to a requestAnimationFrame canvas + `captureStream(30)` — it repeated
   / skipped camera frames (25% duplicates in a real video = stutter) and

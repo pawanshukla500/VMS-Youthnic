@@ -110,6 +110,11 @@ describe('buildRecordingSessionUpsert', () => {
     const { text } = buildRecordingSessionUpsert(sampleMeta());
     expect(text).toMatch(/WHERE recording_sessions\.organization_id = EXCLUDED\.organization_id/);
   });
+
+  it('computes ended_at from timestampMs and durationMs without parameter casts', () => {
+    const { text } = buildRecordingSessionUpsert(sampleMeta());
+    expect(text).toContain("GREATEST($6, 0) * INTERVAL '1 millisecond'");
+  });
 });
 
 describe('manual remap stages', () => {
