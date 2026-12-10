@@ -68,6 +68,11 @@ export default function Settings() {
   const { data: retentionData, error: retentionError, isLoading: retentionLoading, mutate: mutateRetention } = useSWR(`${API_URL}/api/admin/retention-policies`, fetcher, {
     refreshInterval: 30000
   });
+  const { data: purgePreview, mutate: mutatePurgePreview } = useSWR(
+    isAdminUI ? `${API_URL}/api/admin/retention-purge/preview` : null,
+    fetcher,
+    { refreshInterval: 60000 }
+  );
 
   const handleWipeData = async () => {
     if (!isAdminUI) {
@@ -166,6 +171,11 @@ export default function Settings() {
                       />
                     </div>
                     <p className="font-metadata text-metadata text-secondary mt-2">Metadata-tracked share of cloud bytes</p>
+                    {Number(data.storage?.firebase?.oversizedCount || 0) > 0 && (
+                      <p className="font-metadata text-metadata text-warning mt-2">
+                        {data.storage.firebase.oversizedCount} oversized file(s) &gt; 250 MB ({data.storage.firebase.oversizedFormatted})
+                      </p>
+                    )}
                   </div>
                 )}
               </section>
@@ -194,7 +204,16 @@ export default function Settings() {
               isLoading={retentionLoading}
               error={retentionError}
               canEdit={isAdminUI}
-              onSaved={() => mutateRetention()}
+              purgePreview={purgePreview}
+              onSaved={() => {
+                mutateRetention();
+                void mutatePurgePreview();
+              }}
+              onPurged={() => {
+                void mutate();
+                void mutateRetention();
+                void mutatePurgePreview();
+              }}
             />
             {isAdminUI && <OMSGuruSettings />}
             {isAdminUI && <AjioWfrSettings />}
@@ -232,10 +251,148 @@ export default function Settings() {
   );
 }
 
-function RetentionPolicies({ rows, isLoading, error, canEdit, onSaved }: { rows: any[]; isLoading: boolean; error: any; canEdit: boolean; onSaved: () => void }) {
+function RetentionPolicies({
+  rows,
+  isLoading,
+  error,
+  canEdit,
+  purgePreview,
+  onSaved,
+  onPurged,
+}: {
+  rows: any[];
+  isLoading: boolean;
+  error: any;
+  canEdit: boolean;
+  purgePreview?: any;
+  onSaved: () => void;
+  onPurged: () => void;
+}) {
+  const [purging, setPurging] = useState(false);
+  const [scanningOversized, setScanningOversized] = useState(false);
+  const [cleaningOversized, setCleaningOversized] = useState(false);
+  const [oversizedReport, setOversizedReport] = useState<any | null>(null);
+
+  const runRetentionPurgeNow = async () => {
+    if (!canEdit || purging) return;
+    setPurging(true);
+    try {
+      const res = await authFetch(`${API_URL}/api/admin/retention-purge`, { method: 'POST' });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.error || `Purge failed (${res.status})`);
+      toast.success(
+        `Auto-delete complete: ${body.videosDeleted ?? 0} video(s), ${body.sessionsDeleted ?? 0} session(s) deleted`
+      );
+      onPurged();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Auto-delete failed');
+    } finally {
+      setPurging(false);
+    }
+  };
+
+  const scanOversizedVideos = async () => {
+    if (!canEdit || scanningOversized) return;
+    setScanningOversized(true);
+    try {
+      const res = await authFetch(`${API_URL}/api/admin/oversized-videos/preview`);
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.error || `Scan failed (${res.status})`);
+      setOversizedReport(body);
+      toast.success(`Scanned ${body.filesScanned ?? 0} file(s): found ${body.oversizedFound ?? 0} > 250 MB`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Oversized scan failed');
+    } finally {
+      setScanningOversized(false);
+    }
+  };
+
+  const cleanupOversizedNow = async () => {
+    if (!canEdit || cleaningOversized) return;
+    if (!window.confirm('Delete all unheld videos larger than 250 MB from Firebase Storage and database? Held/disputed videos are kept.')) {
+      return;
+    }
+    setCleaningOversized(true);
+    try {
+      const res = await authFetch(`${API_URL}/api/admin/oversized-videos/cleanup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ thresholdMb: 250 }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body?.error || `Cleanup failed (${res.status})`);
+      setOversizedReport(body);
+      toast.success(`Deleted ${body.deletedCount ?? 0} oversized video(s); kept ${body.keptHeldCount ?? 0} held`);
+      onPurged();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Oversized cleanup failed');
+    } finally {
+      setCleaningOversized(false);
+    }
+  };
+
   return (
     <section className="bg-surface-card border border-border-subtle rounded-lg shadow-sm overflow-hidden">
-      <SectionHeader icon="schedule" title="Marketplace Retention" description="Auto-expire videos and data per marketplace. Blank means keep forever." />
+      <SectionHeader
+        icon="schedule"
+        title="Marketplace Retention & Storage Guard"
+        description="Auto-expire videos and data per marketplace (blank = keep forever). Auto-delete runs daily; live recordings auto-stop at 150 MB."
+        action={canEdit ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={scanOversizedVideos}
+              disabled={scanningOversized || cleaningOversized}
+              className="px-3 py-1.5 bg-surface-container-low hover:bg-surface-container-high rounded-lg text-body-sm text-on-surface-variant border border-outline-variant disabled:opacity-50"
+            >
+              {scanningOversized ? 'Scanning >250 MB…' : 'Scan >250 MB'}
+            </button>
+            <button
+              type="button"
+              onClick={runRetentionPurgeNow}
+              disabled={purging}
+              className="px-3 py-1.5 bg-primary text-on-primary rounded-lg text-body-sm font-medium hover:opacity-90 disabled:opacity-50"
+            >
+              {purging ? 'Running…' : 'Run Auto-Delete Now'}
+            </button>
+          </div>
+        ) : undefined}
+      />
+      {canEdit && purgePreview && (
+        <div className="px-5 py-3 bg-surface-container-low border-b border-border-subtle flex flex-wrap items-center justify-between gap-3 text-body-sm">
+          <div className="flex flex-wrap items-center gap-4 text-secondary">
+            <span>
+              Expired ready to delete: <strong className="text-on-surface">{purgePreview.videos ?? 0}</strong> video(s),{' '}
+              <strong className="text-on-surface">{purgePreview.sessions ?? 0}</strong> session(s)
+              {Number(purgePreview.pendingDeletions || 0) > 0 ? `, ${purgePreview.pendingDeletions} retry queued` : ''}
+            </span>
+            <span>
+              Last run:{' '}
+              <strong className="text-on-surface">
+                {purgePreview.lastRun?.at ? new Date(purgePreview.lastRun.at).toLocaleString() : 'Not recorded yet'}
+              </strong>
+            </span>
+          </div>
+        </div>
+      )}
+      {oversizedReport && (
+        <div className="px-5 py-3 bg-warning/5 border-b border-border-subtle flex flex-wrap items-center justify-between gap-3 text-body-sm">
+          <span className="text-on-surface">
+            Storage &gt;{oversizedReport.thresholdMb} MB scan: <strong>{oversizedReport.oversizedFound}</strong> oversized file(s) across{' '}
+            {oversizedReport.filesScanned} file(s) ({oversizedReport.keptHeldCount} held, {oversizedReport.deletedCount} deleted).
+          </span>
+          {oversizedReport.oversizedFound > oversizedReport.keptHeldCount && oversizedReport.dryRun && (
+            <button
+              type="button"
+              onClick={cleanupOversizedNow}
+              disabled={cleaningOversized}
+              className="px-3 py-1.5 bg-critical text-on-error rounded-lg text-body-sm font-medium hover:opacity-90 disabled:opacity-50"
+            >
+              {cleaningOversized ? 'Deleting…' : 'Delete Unheld >250 MB'}
+            </button>
+          )}
+        </div>
+      )}
       {isLoading && <div className="p-5 text-secondary">Loading retention policies...</div>}
       {error && <div className="p-4 bg-error-container text-on-error-container">{error.message}</div>}
       {!isLoading && !error && (

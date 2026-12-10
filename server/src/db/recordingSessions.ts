@@ -38,7 +38,7 @@ export function buildRecordingSessionUpsert(meta: RecordingSessionMetadata): { t
           requested_width, requested_height, actual_width, actual_height, actual_fps,
           mime_type, video_bitrate, created_at, updated_at
         )
-        VALUES ($1, $2, $3, $4, $5, to_timestamp($10 / 1000.0), to_timestamp($10 / 1000.0) + INTERVAL '1 second', $6, $7, $8, $9, to_timestamp($16 / 1000.0), NULL, NULL, NULL, $11, $12, $11, $12, $13, $14, $15, to_timestamp($10 / 1000.0), NOW())
+        VALUES ($1, $2, $3, $4, $5, to_timestamp($10 / 1000.0), to_timestamp($10 / 1000.0) + (GREATEST($6, 0) * INTERVAL '1 millisecond'), $6, $7, $8, $9, to_timestamp($16 / 1000.0), NULL, NULL, NULL, $11, $12, $11, $12, $13, $14, $15, to_timestamp($10 / 1000.0), NOW())
         ON CONFLICT (id) DO UPDATE SET
           tracking_id = EXCLUDED.tracking_id,
           station_id = EXCLUDED.station_id,

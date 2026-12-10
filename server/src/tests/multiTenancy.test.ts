@@ -61,6 +61,8 @@ describe('PR-10 PR-01 role-gate behaviour (HTTP-level contract)', () => {
     '/api/admin/retention-policies PUT',
     '/api/admin/retention-purge',
     '/api/admin/retention-purge/preview',
+    '/api/admin/oversized-videos/preview',
+    '/api/admin/oversized-videos/cleanup',
     '/api/admin/omsguru-settings',
     '/api/admin/ajio-wfr',
     '/api/admin/clear-data',

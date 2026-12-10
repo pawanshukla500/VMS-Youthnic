@@ -1,0 +1,74 @@
+name: Oversized Firebase Storage Videos Cleanup
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run only (true = inspect & report, false = delete >250 MB files)"
+        type: boolean
+        required: true
+        default: true
+      threshold_mb:
+        description: "Size threshold in MB"
+        type: string
+        required: false
+        default: "250"
+      keep_held:
+        description: "Keep videos with legal hold, disputed status, share links, or Ajio WFR"
+        type: boolean
+        required: true
+        default: true
+      require_alternate:
+        description: "Only delete if another non-oversized video exists for the tracking ID"
+        type: boolean
+        required: true
+        default: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Prepare remote access
+        env:
+          HOSTINGER_SSH_KEY: ${{ secrets.HOSTINGER_SSH_KEY }}
+          HOSTINGER_PASSWORD: ${{ secrets.HOSTINGER_PASSWORD }}
+          HOSTINGER_HOST: ${{ secrets.HOSTINGER_HOST }}
+          HOSTINGER_PORT: ${{ secrets.HOSTINGER_PORT || 22 }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          if [ -n "$HOSTINGER_SSH_KEY" ]; then
+            printf '%s\n' "$HOSTINGER_SSH_KEY" > ~/.ssh/hostinger_key
+            chmod 600 ~/.ssh/hostinger_key
+          else
+            sudo apt-get update
+            sudo apt-get install -y sshpass
+          fi
+          ok=0
+          for i in {1..5}; do
+            ssh-keyscan -p "$HOSTINGER_PORT" "$HOSTINGER_HOST" >> ~/.ssh/known_hosts 2>/dev/null && { ok=1; break; }
+            sleep 5
+          done
+          [ "$ok" = "1" ] || { echo "::error::ssh-keyscan failed for $HOSTINGER_HOST"; exit 1; }
+
+      - name: Run Oversized Video Audit/Cleanup on VPS
+        env:
+          HOSTINGER_SSH_KEY: ${{ secrets.HOSTINGER_SSH_KEY }}
+          HOSTINGER_PASSWORD: ${{ secrets.HOSTINGER_PASSWORD }}
+          HOSTINGER_HOST: ${{ secrets.HOSTINGER_HOST }}
+          HOSTINGER_USER: ${{ secrets.HOSTINGER_USER }}
+          HOSTINGER_PORT: ${{ secrets.HOSTINGER_PORT || 22 }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          THRESHOLD_MB: ${{ inputs.threshold_mb }}
+          KEEP_HELD: ${{ inputs.keep_held }}
+          REQUIRE_ALTERNATE: ${{ inputs.require_alternate }}
+        run: |
+          ssh_cmd=(ssh -p "$HOSTINGER_PORT")
+          if [ -n "$HOSTINGER_SSH_KEY" ]; then
+            ssh_cmd+=(-i ~/.ssh/hostinger_key)
+          else
+            export SSHPASS="$HOSTINGER_PASSWORD"
+            ssh_cmd=(sshpass -e "${ssh_cmd[@]}")
+          fi
+          "${ssh_cmd[@]}" "${HOSTINGER_USER}@${HOSTINGER_HOST}" "cd /opt/pvms/app && docker compose -f docker-compose.hostinger.yml exec -T -e DRY_RUN='${DRY_RUN}' -e THRESHOLD_MB='${THRESHOLD_MB}' -e KEEP_HELD='${KEEP_HELD}' -e REQUIRE_ALTERNATE='${REQUIRE_ALTERNATE}' backend node dist/scripts/cleanupOversizedVideos.js"
