@@ -486,7 +486,7 @@ function buildStaleQueuePredicate(staleDaysParam: string, maxBytesParam: string,
         AND UPPER(rs.tracking_id) = UPPER(q.tracking_id)
         AND UPPER(q.tracking_id) <> 'UNKNOWN'
         AND va.upload_status IN ('completed', 'uploaded')
-        AND rs.recorded_at >= q.recorded_at
+        AND COALESCE(rs.started_at, rs.created_at) >= q.recorded_at
     )
     OR (q.retry_command_status = 'unavailable'
       AND q.retry_command_completed_at IS NOT NULL
@@ -537,7 +537,7 @@ export function buildUploadQueueCleanupPreviewQuery(
                   AND UPPER(rs.tracking_id) = UPPER(q.tracking_id)
                   AND UPPER(q.tracking_id) <> 'UNKNOWN'
                   AND va.upload_status IN ('completed', 'uploaded')
-                  AND rs.recorded_at >= q.recorded_at
+                  AND COALESCE(rs.started_at, rs.created_at) >= q.recorded_at
               ) AS matches_completed_tracking,
               (q.size_bytes > $3::bigint AND q.last_seen_at < NOW() - INTERVAL '1 hour') AS is_oversized_stale,
               (COALESCE(q.last_seen_at, q.updated_at, q.created_at) < NOW() - ($2::integer * INTERVAL '1 day')) AS is_age_stale
