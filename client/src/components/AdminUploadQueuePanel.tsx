@@ -99,6 +99,8 @@ export default function AdminUploadQueuePanel() {
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const [loadingMore, setLoadingMore] = useState(false);
   const [retryingAll, setRetryingAll] = useState(false);
+  const [clearingMode, setClearingMode] = useState<'stale' | 'all' | null>(null);
+  const refreshQueueRef = useRef<() => Promise<void>>(async () => {});
 
   const requestRetryAllStuck = async () => {
     if (!snapshotMatchesScope || retryingAll) return;
@@ -111,10 +113,53 @@ export default function AdminUploadQueuePanel() {
       const payload = await response.json().catch(() => ({})) as { retried?: number; error?: string };
       if (!response.ok) throw new Error(payload.error || `Retry all failed (${response.status})`);
       toast.success(`Queued retry for ${payload.retried ?? 0} stuck upload(s)`);
+      await refreshQueueRef.current();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to retry stuck uploads');
     } finally {
       setRetryingAll(false);
+    }
+  };
+
+  const requestClearQueue = async (mode: 'stale' | 'all') => {
+    if (!snapshotMatchesScope || clearingMode) return;
+    if (
+      mode === 'all'
+      && !window.confirm('Clear all rows from the organization upload queue? Local recordings still saved on online packing PCs will automatically re-report.')
+    ) {
+      return;
+    }
+    const requestedScopeKey = identityScopeKey;
+    setClearingMode(mode);
+    try {
+      const response = await authFetch(
+        `${getApiBaseUrl()}/api/admin/video-upload-queue/clear`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode }),
+        },
+      );
+      const payload = await response.json().catch(() => ({})) as { deletedCount?: number; message?: string; error?: string };
+      if (!response.ok) throw new Error(payload.error || `Queue clear failed (${response.status})`);
+      if (!isUploadScopeCurrent(identityScopeRef.current, requestedScopeKey)) return;
+      toast.success(payload.message || `Cleared ${payload.deletedCount ?? 0} queue row(s)`);
+      if (mode === 'all') {
+        setQueueSnapshot({
+          scopeKey: requestedScopeKey,
+          rows: [],
+          nextCursor: null,
+          hasMore: false,
+          loadedPages: 1,
+        });
+      }
+      await refreshQueueRef.current();
+    } catch (error) {
+      if (isUploadScopeCurrent(identityScopeRef.current, requestedScopeKey)) {
+        toast.error(error instanceof Error ? error.message : 'Failed to clear upload queue');
+      }
+    } finally {
+      setClearingMode(null);
     }
   };
 
@@ -167,10 +212,12 @@ export default function AdminUploadQueuePanel() {
         inFlight = false;
       }
     };
+    refreshQueueRef.current = refresh;
     void refresh();
     const timer = window.setInterval(() => void refresh(), 15_000);
     return () => {
       cancelled = true;
+      refreshQueueRef.current = async () => {};
       window.clearInterval(timer);
     };
   }, [currentUser, organizationId, identityScopeKey]);
@@ -260,11 +307,29 @@ export default function AdminUploadQueuePanel() {
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
-            onClick={requestRetryAllStuck}
-            disabled={retryingAll || !snapshotMatchesScope}
+            onClick={() => void requestRetryAllStuck()}
+            disabled={retryingAll || clearingMode !== null || !snapshotMatchesScope}
             className="px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-semibold hover:bg-primary-hover disabled:opacity-50 transition-colors shadow-sm"
           >
             {retryingAll ? 'Retrying…' : 'Retry all stuck'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void requestClearQueue('stale')}
+            disabled={clearingMode !== null || retryingAll || !snapshotMatchesScope || rows.length === 0}
+            className="px-3 py-1.5 rounded-lg border border-border-subtle bg-surface-container-low text-on-surface text-xs font-semibold hover:bg-surface-container disabled:opacity-50 transition-colors"
+            title="Remove already-uploaded, unavailable, oversized (>250 MB), and >7d offline stale queue rows"
+          >
+            {clearingMode === 'stale' ? 'Clearing stale…' : 'Clear stale'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void requestClearQueue('all')}
+            disabled={clearingMode !== null || retryingAll || !snapshotMatchesScope || rows.length === 0}
+            className="px-3 py-1.5 rounded-lg border border-error/40 bg-error/10 text-error text-xs font-semibold hover:bg-error/20 disabled:opacity-50 transition-colors"
+            title="Clear all organization queue telemetry rows (active PCs re-sync local pending uploads automatically)"
+          >
+            {clearingMode === 'all' ? 'Clearing all…' : 'Clear queue'}
           </button>
           <label className="flex items-center gap-2 text-sm text-secondary">
             <input type="checkbox" checked={stuckOnly} onChange={(event) => setStuckOnly(event.target.checked)} />

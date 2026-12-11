@@ -18,7 +18,10 @@ const lastQueueStatusSentAt = new Map<string, number>();
 const lastQueueStatusFingerprint = new Map<string, string>();
 let queueTelemetryRunning = false;
 let lastQueueTelemetryWarningAt = 0;
-const CONCURRENCY_LIMIT = 3;
+// Strict FIFO (1 upload at a time, oldest first) prevents head-of-line
+// starvation and upload-bandwidth contention on slow warehouse links.
+export const FIFO_CONCURRENCY_LIMIT = 1;
+const CONCURRENCY_LIMIT = FIFO_CONCURRENCY_LIMIT;
 const QUEUE_SYNC_INTERVAL_MS = 15_000;
 const QUEUE_STATUS_HEARTBEAT_MS = 60_000;
 const QUEUE_SYNC_BATCH_SIZE = 200;
@@ -146,7 +149,7 @@ self.onmessage = async (e) => {
     await auth.authStateReady();
     if (config.orgId) {
       try {
-        await autoResumeFailedRecordings(config.userEmail, config.orgId);
+        await autoResumeFailedRecordings(config.userEmail, config.orgId, { force: true });
       } catch (err) {
         console.warn('Auto-resuming failed recordings on worker INIT skipped:', err);
       }
@@ -169,6 +172,9 @@ self.onmessage = async (e) => {
     const identityChanged = updateWorkerIdentity(payload);
     if (typeof payload.token === 'string') config.token = payload.token;
     else if (identityChanged) config.token = '';
+    if (config.token && config.orgId) {
+      processQueue();
+    }
     void syncQueueTelemetry();
   } else if (type === 'UPDATE_ORG') {
     const identityChanged = updateWorkerIdentity(payload);
@@ -176,7 +182,7 @@ self.onmessage = async (e) => {
     else if (identityChanged) config.token = '';
     if (config.orgId) {
       try {
-        await autoResumeFailedRecordings(config.userEmail, config.orgId);
+        await autoResumeFailedRecordings(config.userEmail, config.orgId, { force: true });
       } catch (err) {
         console.warn('Auto-resuming failed recordings on worker UPDATE_ORG skipped:', err);
       }
@@ -191,7 +197,9 @@ self.onmessage = async (e) => {
     await auth.authStateReady();
     if (config.orgId) {
       try {
-        await autoResumeFailedRecordings(config.userEmail, config.orgId);
+        await autoResumeFailedRecordings(config.userEmail, config.orgId, {
+          force: Boolean(payload?.forceResume),
+        });
       } catch (err) {
         console.warn('Auto-resuming failed recordings on worker PROCESS_QUEUE skipped:', err);
       }
@@ -359,7 +367,7 @@ async function processQueue() {
     try {
       await locker.request('vms-upload-queue', { ifAvailable: true }, async (lock: unknown) => {
         if (!lock) return false;
-        await drainQueue();
+        await drainQueue(true);
         return true;
       });
       return;
@@ -367,10 +375,10 @@ async function processQueue() {
       // Lock API hiccup must never stall uploads: fall through and drain.
     }
   }
-  await drainQueue();
+  await drainQueue(false);
 }
 
-async function drainQueue() {
+async function drainQueue(heldExclusiveWebLock = false) {
   if (isRunning) {
     queueRequestedWhileRunning = true;
     return;
@@ -391,7 +399,7 @@ async function drainQueue() {
         const unscoped = filterUnscopedUserUploadRecords(rawPending, { email: config.userEmail });
         for (const rec of unscoped) {
           const mapping = await resolveOrderMapping(rec.trackingId);
-          if (mapping) {
+          if (mapping.orderId || mapping.marketplace) {
             rec.organizationId = config.orgId;
             rec.orderId = mapping.orderId;
             rec.marketplace = mapping.marketplace;
@@ -402,13 +410,23 @@ async function drainQueue() {
         // Continue even if adoption probe fails
       }
 
+      // Automatically promote any failed rows whose backoff elapsed (and recover crashed
+      // uploading leases when this worker holds the exclusive tab Web Lock).
+      try {
+        await autoResumeFailedRecordings(config.userEmail, config.orgId, {
+          recoverOrphanedActiveLeases: heldExclusiveWebLock && activeUploadTasks.size === 0,
+        });
+      } catch {
+        // Non-fatal: continue draining currently eligible pending rows.
+      }
+
       const pending = filterOwnedUploadRecords(await getPendingRecordings(), {
         email: config.userEmail,
         organizationId: config.orgId,
       });
       const now = Date.now();
 
-      // Oldest first: guarantees packed order drains fairly after an outage.
+      // Oldest first (strict FIFO): guarantees packed / stuck shipments drain oldest-first.
       const byAge = sortOldestFirst(pending);
       const toProcess = byAge.filter((record) =>
         shouldAutoRetry(record.status, record.retryCount || 0, record.nextRetryAt, now, record.uploadLeaseUntil)
@@ -420,7 +438,7 @@ async function drainQueue() {
       }
 
       const activeUploads = new Set<Promise<void>>();
-      const slotLimit = toProcess.length > 100 ? 6 : toProcess.length > 20 ? 4 : CONCURRENCY_LIMIT;
+      const slotLimit = CONCURRENCY_LIMIT;
 
       for (const record of toProcess) {
       while (activeUploads.size >= slotLimit) {

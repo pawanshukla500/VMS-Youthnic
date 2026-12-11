@@ -99,8 +99,10 @@ import { buildCompletedQueueDelete } from './videoUploadQueue';
 import {
   acknowledgeUploadRetryCommand,
   autoRetryStuckUploads,
+  clearAdminUploadQueue,
   isCompletedUploadReplay,
   listAdminUploadQueue,
+  pruneStaleUploadQueueRows,
   registerUploadAttempt,
   requestAdminUploadRetry,
   requestAllStuckUploadsRetry,
@@ -425,6 +427,10 @@ function scheduleShopifySync(): void {
 function scheduleStuckUploadsAutoRetry(): void {
   const run = async () => {
     try {
+      const pruned = await pruneStaleUploadQueueRows(pool);
+      if (pruned > 0) {
+        console.log(`[video-upload-queue] Auto-pruned ${pruned} stale or completed queue row(s)`);
+      }
       const retried = await autoRetryStuckUploads(pool);
       if (retried > 0) {
         console.log(`[video-upload-queue] Automatically retried ${retried} stuck video upload(s)`);
@@ -2835,6 +2841,11 @@ server.register(async (protectedRoutes) => {
 
   protectedRoutes.post('/api/admin/video-upload-queue/retry-all', async (req, reply) => {
     const result = await requestAllStuckUploadsRetry(pool, (req as any).user);
+    return reply.status(result.statusCode).send(result.body);
+  });
+
+  protectedRoutes.post('/api/admin/video-upload-queue/clear', async (req, reply) => {
+    const result = await clearAdminUploadQueue(pool, (req as any).user, req.body);
     return reply.status(result.statusCode).send(result.body);
   });
 

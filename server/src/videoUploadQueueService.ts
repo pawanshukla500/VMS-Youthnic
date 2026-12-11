@@ -1,10 +1,15 @@
 import type { Pool, PoolClient } from 'pg';
 import { isAdmin } from './middleware/auth';
 import {
+  ADMIN_CLEAR_STALE_DAYS_DEFAULT,
   AdminQueueCursor,
+  ClearUploadQueueMode,
+  UPLOAD_QUEUE_STALE_DAYS_DEFAULT,
+  buildAdminClearQueueQuery,
   buildAdminQueueQuery,
   buildAdminRetryCommandQuery,
   buildAutoRetryStuckQuery,
+  buildPruneStaleUploadQueueQuery,
   buildQueueStatusBatchUpsert,
   buildQueueStatusUpsert,
   buildRetryCommandAckQuery,
@@ -349,5 +354,59 @@ export async function requestAllStuckUploadsRetry(
   return {
     statusCode: 200,
     body: { ok: true, retried: retriedCount, retriedCount, message: `Requested retry for ${retriedCount} stuck upload(s)` },
+  };
+}
+
+export async function pruneStaleUploadQueueRows(
+  pool: Pool,
+  organizationId?: string | null,
+  staleDays = UPLOAD_QUEUE_STALE_DAYS_DEFAULT,
+): Promise<number> {
+  const query = buildPruneStaleUploadQueueQuery(organizationId, staleDays);
+  const result = await pool.query(query.text, query.values);
+  return result.rowCount ?? 0;
+}
+
+const VALID_CLEAR_MODES = new Set<ClearUploadQueueMode>(['stale', 'all', 'oversized', 'unavailable']);
+
+export async function clearAdminUploadQueue(
+  pool: Pool,
+  actor: QueueActor,
+  body?: unknown,
+): Promise<QueueServiceResponse> {
+  if (!isAdmin(actor)) return { statusCode: 403, body: { error: 'Admin access required' } };
+  const scope = actorScope(actor);
+  if (!scope) return { statusCode: 403, body: { error: 'Organization membership required' } };
+
+  const payload = body && typeof body === 'object' ? (body as { mode?: unknown; staleDays?: unknown }) : {};
+  const rawMode = payload.mode === undefined ? 'stale' : payload.mode;
+  if (typeof rawMode !== 'string' || !VALID_CLEAR_MODES.has(rawMode as ClearUploadQueueMode)) {
+    return { statusCode: 400, body: { error: 'Invalid queue clear mode' } };
+  }
+  const mode = rawMode as ClearUploadQueueMode;
+
+  let staleDays = ADMIN_CLEAR_STALE_DAYS_DEFAULT;
+  if (payload.staleDays !== undefined) {
+    const parsed = Number(payload.staleDays);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 365) {
+      return { statusCode: 400, body: { error: 'Invalid staleDays value (must be an integer between 1 and 365)' } };
+    }
+    staleDays = parsed;
+  }
+
+  const query = buildAdminClearQueueQuery(scope.organizationId, mode, staleDays);
+  const result = await pool.query(query.text, query.values);
+  const deletedCount = result.rowCount ?? 0;
+  return {
+    statusCode: 200,
+    body: {
+      ok: true,
+      mode,
+      deleted: deletedCount,
+      deletedCount,
+      message: mode === 'all'
+        ? `Cleared ${deletedCount} upload queue row(s)`
+        : `Cleared ${deletedCount} ${mode} upload queue row(s)`,
+    },
   };
 }

@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_QUEUE_SYNC_ITEMS,
+  UPLOAD_QUEUE_OVERSIZED_BYTES,
+  buildAdminClearQueueQuery,
   buildAdminQueueQuery,
   buildAdminRetryCommandQuery,
+  buildAutoRetryStuckQuery,
   buildCompletedQueueDelete,
+  buildPruneStaleUploadQueueQuery,
   buildQueueStatusBatchUpsert,
   buildQueueStatusUpsert,
   buildUploadAttemptFenceQuery,
@@ -218,5 +222,31 @@ describe('upload queue persistence and tenant-scoped administration', () => {
     expect(ack.text).toContain('operator_user_id = $3');
     expect(ack.text).toContain('device_id = $4');
     expect(ack.values).toEqual([UUID_A, 'org-id', 'user-id', UUID_B, 'accepted', null]);
+  });
+
+  it('recovers stale delivered retry commands in auto-retry queries', () => {
+    const query = buildAutoRetryStuckQuery('org-id');
+    expect(query.text).toContain("retry_command_status = 'delivered'");
+    expect(query.text).toContain("retry_command_delivered_at < NOW() - INTERVAL '5 minutes'");
+  });
+
+  it('builds scoped stale-prune and admin queue clear queries safely', () => {
+    const prune = buildPruneStaleUploadQueueQuery('org-id', 14);
+    expect(prune.text).toContain('DELETE FROM video_upload_queue_status q');
+    expect(prune.text).toContain('UPPER(rs.tracking_id) = UPPER(q.tracking_id)');
+    expect(prune.text).toContain('q.size_bytes > $3::bigint');
+    expect(prune.values).toEqual(['org-id', 14, UPLOAD_QUEUE_OVERSIZED_BYTES]);
+
+    const clearStale = buildAdminClearQueueQuery('org-id', 'stale', 7);
+    expect(clearStale.text).toContain('WHERE q.organization_id = $1::uuid');
+    expect(clearStale.text).toContain("q.retry_command_status = 'unavailable'");
+    expect(clearStale.values).toEqual(['org-id', 7, UPLOAD_QUEUE_OVERSIZED_BYTES]);
+
+    const clearAll = buildAdminClearQueueQuery('org-id', 'all');
+    expect(clearAll.text).toContain('WHERE q.organization_id = $1::uuid');
+    expect(clearAll.values).toEqual(['org-id']);
+
+    const clearOversized = buildAdminClearQueueQuery('org-id', 'oversized');
+    expect(clearOversized.values).toEqual(['org-id', UPLOAD_QUEUE_OVERSIZED_BYTES]);
   });
 });

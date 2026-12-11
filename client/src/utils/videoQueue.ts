@@ -325,10 +325,36 @@ export async function releaseRecordingUploadClaim(id: string, generation: number
   return true;
 }
 
-// Upload guarantee (today or tomorrow): oldest recordings go first so a
-// long outage drains in packed order instead of newest-first starvation.
-export function sortOldestFirst<T extends { timestamp: number }>(records: T[]): T[] {
-  return [...records].sort((a, b) => a.timestamp - b.timestamp);
+// Upload guarantee (today or tomorrow): oldest recordings go first (strict FIFO,
+// deterministic tie-break by id) so a backlog drains in packed order.
+export function sortOldestFirst<T extends { timestamp: number; id?: string }>(records: T[]): T[] {
+  return [...records].sort((a, b) => {
+    const timeDiff = a.timestamp - b.timestamp;
+    if (timeDiff !== 0) return timeDiff;
+    return (a.id || '').localeCompare(b.id || '');
+  });
+}
+
+// Local queue table order: stuck/pending/uploading rows in strict FIFO order
+// at the top so the user immediately sees what is uploading next, followed by
+// completed rows newest-first.
+export function sortLocalQueueForDisplay<T extends { status: string; timestamp: number; id?: string }>(records: T[]): T[] {
+  const active: T[] = [];
+  const completed: T[] = [];
+  for (const record of records) {
+    if (record.status === 'completed') completed.push(record);
+    else active.push(record);
+  }
+  active.sort((a, b) => {
+    const aUploading = a.status === 'uploading' ? 0 : 1;
+    const bUploading = b.status === 'uploading' ? 0 : 1;
+    if (aUploading !== bUploading) return aUploading - bUploading;
+    const timeDiff = a.timestamp - b.timestamp;
+    if (timeDiff !== 0) return timeDiff;
+    return (a.id || '').localeCompare(b.id || '');
+  });
+  completed.sort((a, b) => b.timestamp - a.timestamp);
+  return [...active, ...completed];
 }
 
 // Recordings older than this are overdue and surfaced loudly in the queue.
@@ -541,7 +567,7 @@ export async function reviveAllDead(): Promise<number> {
 export async function autoResumeFailedRecordings(
   userEmail?: string | null,
   organizationId?: string | null,
-  options?: { anyUser?: boolean; force?: boolean }
+  options?: { anyUser?: boolean; force?: boolean; recoverOrphanedActiveLeases?: boolean }
 ): Promise<number> {
   const db = await initDB();
   const tx = db.transaction('recordings', 'readwrite');
@@ -570,7 +596,11 @@ export async function autoResumeFailedRecordings(
     }
 
     const isFailed = record.status === 'failed' && (Boolean(options?.force) || !record.nextRetryAt || record.nextRetryAt <= now);
-    const isStuckUploading = record.status === 'uploading' && (!record.uploadLeaseUntil || record.uploadLeaseUntil <= now);
+    const isStuckUploading = record.status === 'uploading' && (
+      Boolean(options?.recoverOrphanedActiveLeases)
+      || !record.uploadLeaseUntil
+      || record.uploadLeaseUntil <= now
+    );
 
     if (isFailed || isStuckUploading) {
       record.status = 'pending';

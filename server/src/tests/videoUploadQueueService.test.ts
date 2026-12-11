@@ -2,8 +2,10 @@ import type { PoolClient } from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 import {
   acknowledgeUploadRetryCommand,
+  clearAdminUploadQueue,
   isCompletedUploadReplay,
   listAdminUploadQueue,
+  pruneStaleUploadQueueRows,
   registerUploadAttempt,
   requestAdminUploadRetry,
   syncUploadQueueStatus,
@@ -367,5 +369,27 @@ describe('upload queue API service authorization', () => {
     expect(response.statusCode).toBe(200);
     const [, values] = pool.query.mock.calls[0] as [string, unknown[]];
     expect(values).toEqual([COMMAND_ID, ORG_ID, USER_ID, DEVICE_ID, 'accepted', null]);
+  });
+
+  it('enforces admin role, mode validation, and org scope when clearing the upload queue', async () => {
+    const deniedPool = fakePool();
+    expect((await clearAdminUploadQueue(deniedPool as never, packer, { mode: 'stale' })).statusCode).toBe(403);
+    expect(deniedPool.query).not.toHaveBeenCalled();
+
+    expect((await clearAdminUploadQueue(deniedPool as never, admin, { mode: 'invalid' })).statusCode).toBe(400);
+    expect((await clearAdminUploadQueue(deniedPool as never, admin, { mode: 'stale', staleDays: 0 })).statusCode).toBe(400);
+    expect(deniedPool.query).not.toHaveBeenCalled();
+
+    const pool = fakePool({ rows: [{ recording_id: RECORDING_ID }], rowCount: 12 });
+    const response = await clearAdminUploadQueue(pool as never, admin, { mode: 'stale', staleDays: 10 });
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toMatchObject({ ok: true, mode: 'stale', deletedCount: 12 });
+    const [sql, values] = pool.query.mock.calls[0] as [string, unknown[]];
+    expect(sql).toContain('WHERE q.organization_id = $1::uuid');
+    expect(values[0]).toBe(ORG_ID);
+    expect(values[1]).toBe(10);
+
+    const prunePool = fakePool({ rows: [{ recording_id: RECORDING_ID }], rowCount: 5 });
+    expect(await pruneStaleUploadQueueRows(prunePool as never, ORG_ID, 14)).toBe(5);
   });
 });
