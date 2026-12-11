@@ -1,12 +1,39 @@
 import { describe, it, expect } from 'vitest';
-import { sortOldestFirst, countOverdue, OVERDUE_AFTER_MS, VIDEO_BITRATE_BPS, MIN_RECORDING_HEIGHT, pickRecordingBitrate } from '../utils/videoQueue';
+import { sortOldestFirst, sortLocalQueueForDisplay, countOverdue, OVERDUE_AFTER_MS, VIDEO_BITRATE_BPS, MIN_RECORDING_HEIGHT, pickRecordingBitrate } from '../utils/videoQueue';
 
 describe('upload guarantee ordering', () => {
-  it('uploads oldest recordings first after an outage', () => {
-    const records = [{ timestamp: 300 }, { timestamp: 100 }, { timestamp: 200 }];
-    expect(sortOldestFirst(records).map((r) => r.timestamp)).toEqual([100, 200, 300]);
+  it('uploads oldest recordings first after an outage (FIFO)', () => {
+    const records = [
+      { id: 'rec-c', timestamp: 300 },
+      { id: 'rec-b', timestamp: 100 },
+      { id: 'rec-a', timestamp: 100 },
+      { id: 'rec-d', timestamp: 200 },
+    ];
+    expect(sortOldestFirst(records).map((r) => `${r.timestamp}:${r.id}`)).toEqual([
+      '100:rec-a',
+      '100:rec-b',
+      '200:rec-d',
+      '300:rec-c',
+    ]);
     // Does not mutate the input order.
     expect(records[0].timestamp).toBe(300);
+  });
+
+  it('displays uploading and oldest stuck/pending shipments first ahead of completed items', () => {
+    const records = [
+      { id: 'done-old', status: 'completed', timestamp: 50 },
+      { id: 'failed-stuck', status: 'failed', timestamp: 100 },
+      { id: 'pending-newer', status: 'pending', timestamp: 300 },
+      { id: 'uploading-active', status: 'uploading', timestamp: 200 },
+      { id: 'done-new', status: 'completed', timestamp: 400 },
+    ];
+    expect(sortLocalQueueForDisplay(records).map((r) => r.id)).toEqual([
+      'uploading-active',
+      'failed-stuck',
+      'pending-newer',
+      'done-new',
+      'done-old',
+    ]);
   });
 
   it('flags recordings waiting over 24h as overdue', () => {

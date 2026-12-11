@@ -1,0 +1,83 @@
+name: Organization Upload Queue Cleanup
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run only (true = inspect & report, false = delete matched queue rows)"
+        type: boolean
+        required: true
+        default: true
+      clear_mode:
+        description: "Cleanup scope: stale (completed/oversized/unseen) or all (reset telemetry)"
+        type: choice
+        required: true
+        default: stale
+        options:
+          - stale
+          - all
+      stale_days:
+        description: "Days unseen before a dead queue telemetry row is pruned (for clear_mode=stale)"
+        type: string
+        required: false
+        default: "7"
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Prepare remote access
+        env:
+          HOSTINGER_SSH_KEY: ${{ secrets.HOSTINGER_SSH_KEY }}
+          HOSTINGER_PASSWORD: ${{ secrets.HOSTINGER_PASSWORD }}
+          HOSTINGER_HOST: ${{ secrets.HOSTINGER_HOST }}
+          HOSTINGER_PORT: ${{ secrets.HOSTINGER_PORT || 22 }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          if [ -n "$HOSTINGER_SSH_KEY" ]; then
+            printf '%s\n' "$HOSTINGER_SSH_KEY" > ~/.ssh/hostinger_key
+            chmod 600 ~/.ssh/hostinger_key
+          else
+            sudo apt-get update
+            sudo apt-get install -y sshpass
+          fi
+          ok=0
+          for i in {1..5}; do
+            ssh-keyscan -p "$HOSTINGER_PORT" "$HOSTINGER_HOST" >> ~/.ssh/known_hosts 2>/dev/null && { ok=1; break; }
+            sleep 5
+          done
+          [ "$ok" = "1" ] || { echo "::error::ssh-keyscan failed for $HOSTINGER_HOST"; exit 1; }
+
+      - name: Run Upload Queue Cleanup on VPS
+        env:
+          HOSTINGER_SSH_KEY: ${{ secrets.HOSTINGER_SSH_KEY }}
+          HOSTINGER_PASSWORD: ${{ secrets.HOSTINGER_PASSWORD }}
+          HOSTINGER_HOST: ${{ secrets.HOSTINGER_HOST }}
+          HOSTINGER_USER: ${{ secrets.HOSTINGER_USER }}
+          HOSTINGER_PORT: ${{ secrets.HOSTINGER_PORT || 22 }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          CLEAR_MODE: ${{ inputs.clear_mode }}
+          STALE_DAYS: ${{ inputs.stale_days }}
+        run: |
+          ssh_cmd=(ssh -p "$HOSTINGER_PORT")
+          if [ -n "$HOSTINGER_SSH_KEY" ]; then
+            ssh_cmd+=(-i ~/.ssh/hostinger_key)
+          else
+            export SSHPASS="$HOSTINGER_PASSWORD"
+            ssh_cmd=(sshpass -e "${ssh_cmd[@]}")
+          fi
+          case "$DRY_RUN" in
+            true|false) ;;
+            *) echo "::error::Invalid dry_run"; exit 1 ;;
+          esac
+          case "$CLEAR_MODE" in
+            stale|all) ;;
+            *) echo "::error::Invalid clear_mode"; exit 1 ;;
+          esac
+          if ! [[ "$STALE_DAYS" =~ ^[0-9]+$ ]] || [ "$STALE_DAYS" -lt 1 ] || [ "$STALE_DAYS" -gt 365 ]; then
+            echo "::error::Invalid stale_days (must be 1..365)"
+            exit 1
+          fi
+          "${ssh_cmd[@]}" "${HOSTINGER_USER}@${HOSTINGER_HOST}" "cd /opt/pvms/app && docker compose -f docker-compose.hostinger.yml exec -T -e DRY_RUN='${DRY_RUN}' -e CLEAR_MODE='${CLEAR_MODE}' -e STALE_DAYS='${STALE_DAYS}' backend node dist/scripts/cleanupUploadQueue.js"

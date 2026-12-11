@@ -1,4 +1,7 @@
 export const MAX_QUEUE_SYNC_ITEMS = 200;
+export const UPLOAD_QUEUE_STALE_DAYS_DEFAULT = 14;
+export const ADMIN_CLEAR_STALE_DAYS_DEFAULT = 7;
+export const UPLOAD_QUEUE_OVERSIZED_BYTES = 250 * 1024 * 1024;
 const UUID_RE = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const QUEUE_STATUSES = new Set(['pending', 'uploading', 'failed']);
 const POSTGRES_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}(?::?\d{2})?)$/i;
@@ -390,6 +393,9 @@ export function buildAutoRetryStuckQuery(
          AND (
            retry_command_id IS NULL
            OR retry_command_status IN ('none', 'unavailable')
+           OR (retry_command_status = 'delivered'
+             AND (retry_command_delivered_at IS NULL
+               OR retry_command_delivered_at < NOW() - INTERVAL '5 minutes'))
            OR (retry_command_status = 'accepted'
              AND (retry_command_completed_at IS NULL
                OR retry_command_completed_at < NOW() - INTERVAL '5 minutes'))
@@ -460,5 +466,133 @@ export function buildRetryCommandAckQuery(
          AND retry_command_status = 'delivered'
        RETURNING recording_id`,
     values: [commandId, organizationId, userId, deviceId, result, error],
+  };
+}
+
+export type ClearUploadQueueMode = 'stale' | 'all' | 'oversized' | 'unavailable';
+
+function buildStaleQueuePredicate(staleDaysParam: string, maxBytesParam: string, offlineOversizedInterval: string): string {
+  return `(
+    EXISTS (
+      SELECT 1 FROM video_assets va
+      WHERE va.recording_session_id = q.recording_id
+        AND va.organization_id = q.organization_id
+        AND va.upload_status IN ('completed', 'uploaded')
+    )
+    OR EXISTS (
+      SELECT 1 FROM recording_sessions rs
+      JOIN video_assets va ON va.recording_session_id = rs.id
+      WHERE rs.organization_id = q.organization_id
+        AND UPPER(rs.tracking_id) = UPPER(q.tracking_id)
+        AND UPPER(q.tracking_id) <> 'UNKNOWN'
+        AND va.upload_status IN ('completed', 'uploaded')
+        AND rs.recorded_at >= q.recorded_at
+    )
+    OR (q.retry_command_status = 'unavailable'
+      AND q.retry_command_completed_at IS NOT NULL
+      AND q.retry_command_completed_at < NOW() - INTERVAL '24 hours')
+    OR (q.size_bytes > ${maxBytesParam}::bigint
+      AND q.last_seen_at < NOW() - INTERVAL '${offlineOversizedInterval}')
+    OR COALESCE(q.last_seen_at, q.updated_at, q.created_at) < NOW() - (${staleDaysParam}::integer * INTERVAL '1 day')
+  )`;
+}
+
+export function buildPruneStaleUploadQueueQuery(
+  organizationId?: string | null,
+  staleDays = UPLOAD_QUEUE_STALE_DAYS_DEFAULT,
+  maxBytes = UPLOAD_QUEUE_OVERSIZED_BYTES,
+): { text: string; values: unknown[] } {
+  const safeDays = Math.max(1, Math.min(Math.trunc(staleDays), 365));
+  const safeMaxBytes = Math.max(1, Math.trunc(maxBytes));
+  return {
+    text: `DELETE FROM video_upload_queue_status q
+       WHERE ($1::uuid IS NULL OR q.organization_id = $1::uuid)
+         AND ${buildStaleQueuePredicate('$2', '$3', '1 hour')}
+       RETURNING q.recording_id`,
+    values: [organizationId || null, safeDays, safeMaxBytes],
+  };
+}
+
+export function buildUploadQueueCleanupPreviewQuery(
+  organizationId?: string | null,
+  staleDays = UPLOAD_QUEUE_STALE_DAYS_DEFAULT,
+  maxBytes = UPLOAD_QUEUE_OVERSIZED_BYTES,
+): { text: string; values: unknown[] } {
+  const safeDays = Math.max(1, Math.min(Math.trunc(staleDays), 365));
+  const safeMaxBytes = Math.max(1, Math.trunc(maxBytes));
+  return {
+    text: `SELECT q.recording_id, q.organization_id, q.tracking_id, q.status,
+              q.retry_count, q.progress_percent, q.size_bytes,
+              q.recorded_at, q.last_seen_at, q.retry_command_status,
+              EXISTS (
+                SELECT 1 FROM video_assets va
+                WHERE va.recording_session_id = q.recording_id
+                  AND va.organization_id = q.organization_id
+                  AND va.upload_status IN ('completed', 'uploaded')
+              ) AS matches_completed_recording,
+              EXISTS (
+                SELECT 1 FROM recording_sessions rs
+                JOIN video_assets va ON va.recording_session_id = rs.id
+                WHERE rs.organization_id = q.organization_id
+                  AND UPPER(rs.tracking_id) = UPPER(q.tracking_id)
+                  AND UPPER(q.tracking_id) <> 'UNKNOWN'
+                  AND va.upload_status IN ('completed', 'uploaded')
+                  AND rs.recorded_at >= q.recorded_at
+              ) AS matches_completed_tracking,
+              (q.size_bytes > $3::bigint AND q.last_seen_at < NOW() - INTERVAL '1 hour') AS is_oversized_stale,
+              (COALESCE(q.last_seen_at, q.updated_at, q.created_at) < NOW() - ($2::integer * INTERVAL '1 day')) AS is_age_stale
+       FROM video_upload_queue_status q
+       WHERE ($1::uuid IS NULL OR q.organization_id = $1::uuid)
+         AND ${buildStaleQueuePredicate('$2', '$3', '1 hour')}
+       ORDER BY q.created_at ASC, q.recording_id ASC`,
+    values: [organizationId || null, safeDays, safeMaxBytes],
+  };
+}
+
+export function buildAdminClearQueueQuery(
+  organizationId: string,
+  mode: ClearUploadQueueMode = 'stale',
+  staleDays = ADMIN_CLEAR_STALE_DAYS_DEFAULT,
+  maxBytes = UPLOAD_QUEUE_OVERSIZED_BYTES,
+): { text: string; values: unknown[] } {
+  const safeDays = Math.max(1, Math.min(Math.trunc(staleDays), 365));
+  const safeMaxBytes = Math.max(1, Math.trunc(maxBytes));
+
+  if (mode === 'all') {
+    return {
+      text: `DELETE FROM video_upload_queue_status q
+         WHERE q.organization_id = $1::uuid
+         RETURNING q.recording_id`,
+      values: [organizationId],
+    };
+  }
+  if (mode === 'oversized') {
+    return {
+      text: `DELETE FROM video_upload_queue_status q
+         WHERE q.organization_id = $1::uuid
+           AND q.size_bytes > $2::bigint
+         RETURNING q.recording_id`,
+      values: [organizationId, safeMaxBytes],
+    };
+  }
+  if (mode === 'unavailable') {
+    return {
+      text: `DELETE FROM video_upload_queue_status q
+         WHERE q.organization_id = $1::uuid
+           AND q.retry_command_status = 'unavailable'
+         RETURNING q.recording_id`,
+      values: [organizationId],
+    };
+  }
+
+  return {
+    text: `DELETE FROM video_upload_queue_status q
+       WHERE q.organization_id = $1::uuid
+         AND (
+           ${buildStaleQueuePredicate('$2', '$3', '15 minutes')}
+           OR q.retry_command_status = 'unavailable'
+         )
+       RETURNING q.recording_id`,
+    values: [organizationId, safeDays, safeMaxBytes],
   };
 }

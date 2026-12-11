@@ -209,6 +209,28 @@ describe('autoResumeFailedRecordings', () => {
     expect(state.records[0].status).toBe('uploading');
   });
 
+  it('recovers orphaned active uploading leases when recoverOrphanedActiveLeases is true', async () => {
+    state.records = [
+      {
+        id: 'rec-orphaned',
+        trackingId: 'TRK006B',
+        packerId: 'packer@test.com',
+        organizationId: 'org-1',
+        status: 'uploading',
+        uploadLeaseUntil: Date.now() + 300_000,
+        uploadProgress: 42,
+      },
+    ];
+
+    const resumedCount = await autoResumeFailedRecordings('packer@test.com', 'org-1', {
+      recoverOrphanedActiveLeases: true,
+    });
+
+    expect(resumedCount).toBe(1);
+    expect(state.records[0].status).toBe('pending');
+    expect(state.records[0].uploadLeaseUntil).toBeUndefined();
+  });
+
   it('skips unscoped records when anyUser is true to avoid cross-tenant reassignment', async () => {
     state.records = [
       {

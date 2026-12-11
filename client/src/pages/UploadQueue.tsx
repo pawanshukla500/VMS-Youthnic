@@ -4,6 +4,7 @@ import {
   countOverdue,
   retryRecording,
   reviveRecording,
+  sortLocalQueueForDisplay,
   RETRY_ATTENTION_THRESHOLD,
 } from '../utils/videoQueue';
 import { acquireUploadWorker, releaseUploadWorker } from '../utils/uploadWorkerHost';
@@ -62,11 +63,12 @@ export default function UploadQueue() {
     userId: string | null | undefined,
     uploadIdentity: { email?: string | null; organizationId?: string | null },
   ) => {
-    setRecordingsData(filterOwnedUploadRecords(localRows, uploadIdentity).sort((a, b) => b.timestamp - a.timestamp));
+    setRecordingsData(sortLocalQueueForDisplay(filterOwnedUploadRecords(localRows, uploadIdentity)));
     setUnscopedRecordingsData(
-      filterUnscopedUserUploadRecords(localRows, { email: uploadIdentity.email })
-        .filter((record) => record.status !== 'completed')
-        .sort((a, b) => b.timestamp - a.timestamp),
+      sortLocalQueueForDisplay(
+        filterUnscopedUserUploadRecords(localRows, { email: uploadIdentity.email })
+          .filter((record) => record.status !== 'completed'),
+      ),
     );
     setQueueScopeKey(getUploadIdentityScopeKey(userId, uploadIdentity));
   };
@@ -324,6 +326,14 @@ export default function UploadQueue() {
           <div className="p-4 bg-warning/10 border border-warning/30 text-warning rounded-lg font-medium flex items-center gap-2">
             <span className="material-symbols-outlined">schedule</span>
             {stats.overdue} video{stats.overdue !== 1 ? 's' : ''} waiting over 24h — keep VMS open on this PC (any page uploads); oldest go first.
+          </div>
+        )}
+        {(stats.pending + stats.uploading + stats.failed) > 0 && (
+          <div className="p-3 bg-primary/10 border border-primary/25 text-on-surface rounded-lg text-sm flex items-center gap-2">
+            <span className="material-symbols-outlined text-primary">sync</span>
+            <span>
+              Automatic FIFO upload active — stuck and oldest shipments upload one by one automatically on startup and retry automatically.
+            </span>
           </div>
         )}
 
