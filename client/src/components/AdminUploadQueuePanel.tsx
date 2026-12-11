@@ -316,7 +316,7 @@ export default function AdminUploadQueuePanel() {
           <button
             type="button"
             onClick={() => void requestClearQueue('stale')}
-            disabled={clearingMode !== null || retryingAll || !snapshotMatchesScope || rows.length === 0}
+            disabled={clearingMode !== null || retryingAll || !snapshotMatchesScope}
             className="px-3 py-1.5 rounded-lg border border-border-subtle bg-surface-container-low text-on-surface text-xs font-semibold hover:bg-surface-container disabled:opacity-50 transition-colors"
             title="Remove already-uploaded, unavailable, oversized (>250 MB), and >7d offline stale queue rows"
           >
@@ -325,7 +325,7 @@ export default function AdminUploadQueuePanel() {
           <button
             type="button"
             onClick={() => void requestClearQueue('all')}
-            disabled={clearingMode !== null || retryingAll || !snapshotMatchesScope || rows.length === 0}
+            disabled={clearingMode !== null || retryingAll || !snapshotMatchesScope}
             className="px-3 py-1.5 rounded-lg border border-error/40 bg-error/10 text-error text-xs font-semibold hover:bg-error/20 disabled:opacity-50 transition-colors"
             title="Clear all organization queue telemetry rows (active PCs re-sync local pending uploads automatically)"
           >
