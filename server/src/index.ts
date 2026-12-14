@@ -1645,13 +1645,13 @@ async function findFuzzyTrackingIds(organizationId: string, scanned: string): Pr
   const [orders, mappings] = await Promise.all([
     pool.query(
       `SELECT tracking_id FROM marketplace_orders
-       WHERE organization_id = $1 AND (tracking_id LIKE $2 ESCAPE '\' OR tracking_id LIKE $3 ESCAPE '\')
+       WHERE organization_id = $1 AND (tracking_id LIKE $2 ESCAPE '\\' OR tracking_id LIKE $3 ESCAPE '\\')
        LIMIT $4`,
       [organizationId, prefixPattern, suffixPattern, FUZZY_CANDIDATE_LIMIT],
     ),
     pool.query(
       `SELECT tracking_id FROM marketplace_order_mappings
-       WHERE organization_id = $1 AND (tracking_id LIKE $2 ESCAPE '\' OR tracking_id LIKE $3 ESCAPE '\')
+       WHERE organization_id = $1 AND (tracking_id LIKE $2 ESCAPE '\\' OR tracking_id LIKE $3 ESCAPE '\\')
        LIMIT $4`,
       [organizationId, prefixPattern, suffixPattern, FUZZY_CANDIDATE_LIMIT],
     ),
