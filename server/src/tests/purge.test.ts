@@ -349,3 +349,37 @@ describe('PR-02 runRetentionPurge', () => {
     expect(total.videosDeleted).toBe(3);
   });
 });
+
+describe('retention boundary and protections', () => {
+  it('selects only strictly-expired, unprotected videos (at-boundary kept, holds/disputes protected)', async () => {
+    const sqlSeen: string[] = [];
+    const fakeBucket: StorageBucketLike = {
+      file: () => ({ delete: async () => [{ status: 'ok' }] }),
+    };
+    const fakePool = {
+      query: async (sql: string) => {
+        sqlSeen.push(sql);
+        return { rowCount: 0, rows: [] };
+      },
+    } as any;
+    await runRetentionPurge(fakePool, fakeBucket);
+    const select = sqlSeen.find((q) => /SELECT id, storage_path, organization_id FROM video_assets/i.test(q)) ?? '';
+    // Strict <: a video whose retention_until is exactly NOW() survives this run.
+    expect(select).toContain('retention_until < NOW()');
+    // In-progress uploads have no video_assets retention stamp yet (NULL).
+    expect(select).toContain('retention_until IS NOT NULL');
+    expect(select).toContain('legal_hold');
+    expect(select).toContain("review_status, 'none') <> 'disputed'");
+  });
+
+  it('dry-run counts mirror the same boundary and protections', () => {
+    const counts = buildPurgeCountStatements(30, 90);
+    const videos = counts.find((c) => c.key === 'videos');
+    expect(videos?.text).toContain('retention_until < NOW()');
+    expect(videos?.text).toContain('legal_hold');
+    expect(videos?.text).toContain("review_status, 'none') <> 'disputed'");
+    const sessions = counts.find((c) => c.key === 'sessions');
+    expect(sessions?.text).toContain('data_retention_until < NOW()');
+    expect(sessions?.text).toContain('NOT EXISTS');
+  });
+});

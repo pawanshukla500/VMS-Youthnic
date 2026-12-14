@@ -11,7 +11,9 @@ import { describeRecordingStats, isLaggyRecording, RecordingStats } from '../uti
 import { getApiBaseUrl } from '../utils/apiBase';
 import { filterOwnedUploadRecords, getUploadIdentityScopeKey, isUploadScopeCurrent } from '../utils/uploadOwnership';
 import { normalizeScannedId, isDuplicateScan, classifyScan } from '../utils/scanFlow';
-import { resolveOrderContext, OrderContext, isBlockedOrderStatus, shouldAutoRefreshOrder, mergeRefreshedOrder, ORDER_REFRESH_MS } from '../utils/orderContext';
+import { resolveOrderContext, OrderContext, isBlockedOrderStatus, shouldAutoRefreshOrder, mergeRefreshedOrder, ORDER_REFRESH_MS, orderPieceCount, isVerifiedScanMatch } from '../utils/orderContext';
+import { maxRecordingSecondsForPieces } from '../utils/recordingDuration';
+import { ScanMatchAlert } from '../components/ScanMatchAlert';
 import { isManagerOrAdminRole } from '../utils/roles';
 import { VIDEO_BITRATE_BPS, MIN_RECORDING_HEIGHT, pickRecordingBitrate } from '../utils/videoQueue';
 import { MAX_RECORDING_SIZE_BYTES, MAX_RECORDING_SIZE_MB, RecordingSizeMonitor } from '../utils/recordingSizeLimit';
@@ -154,6 +156,7 @@ export default function PackingStation() {
   // <RecordingTimer>, so the whole page no longer re-renders every second).
   const [recordingStartedAt, setRecordingStartedAt] = useState<number | null>(null);
   const [wrongScan, setWrongScan] = useState<{ code: string; reason: string; at: number } | null>(null);
+  const [pendingScanConfirm, setPendingScanConfirm] = useState<{ scanned: string; candidates: string[]; notFound: boolean } | null>(null);
   const [uploadQueueSnapshot, setUploadQueueSnapshot] = useState<{
     scopeKey: string;
     pendingCount: number;
@@ -197,6 +200,7 @@ export default function PackingStation() {
   const watermarkerRef = useRef<CanvasWatermarker | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
   const activeSessionTrackingRef = useRef<string | null>(null);
+  const durationTimerRef = useRef<number | null>(null);
   const activeSessionStartRef = useRef<number>(0);
   const lastOrderContextByTracking = useRef<Map<string, { orderId: string | null; marketplace: string | null }>>(new Map());
   const workerRef = useRef<Worker | null>(null);
@@ -565,7 +569,7 @@ export default function PackingStation() {
     });
   };
 
-  const startRecording = async (newTrackingId: string = trackingId): Promise<boolean> => {
+  const startRecording = async (newTrackingId: string = trackingId, options?: { scannedTrackingId?: string; pieceCount?: number | null }): Promise<boolean> => {
     if (!watermarkerRef.current || !health?.ready || cameraStatus !== 'ready') {
       toast.error('Camera is still loading. Please wait a moment.');
       return false;
@@ -611,7 +615,7 @@ export default function PackingStation() {
     activeSessionTrackingRef.current = newTrackingId || 'UNKNOWN';
 
     try {
-      await startRecordingSession(sessionId, newTrackingId || 'UNKNOWN', STATION_ID, PACKER_ID, undefined, undefined, mimeType, organizationId || undefined);
+      await startRecordingSession(sessionId, newTrackingId || 'UNKNOWN', STATION_ID, PACKER_ID, undefined, undefined, mimeType, organizationId || undefined, options?.scannedTrackingId);
     } catch (err) {
       console.error('Could not open browser storage for the recording:', err);
       if (activeSessionIdRef.current === sessionId) { activeSessionIdRef.current = null; activeSessionTrackingRef.current = null; }
@@ -630,6 +634,8 @@ export default function PackingStation() {
     let actualHeight: number | undefined;
     let actualFps: number | undefined;
     let adaptiveBps: number = VIDEO_BITRATE_BPS;
+    const maxDurationSeconds = maxRecordingSecondsForPieces(options?.pieceCount ?? null);
+    let autoStoppedByDurationLimit = false;
     try {
       // Watermarked camera feed for THIS parcel (see canvasWatermarker.ts).
       session = await watermarkerRef.current.startSession();
@@ -645,6 +651,18 @@ export default function PackingStation() {
         videoBitsPerSecond: adaptiveBps
       });
       mediaRecorder.start(2000); // Emit chunk every 2s
+      // Piece-count limit measured from capture start (sessionStart). The
+      // timer lives here, not in the upload queue, so outages never extend
+      // it. No verified piece count -> no duration limit (150 MB still caps).
+      // maxDurationSeconds / autoStoppedByDurationLimit declared above.
+      if (maxDurationSeconds) {
+        durationTimerRef.current = window.setTimeout(() => {
+          autoStoppedByDurationLimit = true;
+          if (mediaRecorderRef.current === mediaRecorder && mediaRecorder.state !== 'inactive') {
+            void stopRecording({ flushChunk: false });
+          }
+        }, maxDurationSeconds * 1000);
+      }
     } catch (err) {
       console.error('Failed to start media recorder:', err);
       void session?.stop();
@@ -715,6 +733,15 @@ export default function PackingStation() {
           `Recording stopped by itself${reason ? ` (${reason})` : ''}. The video so far is saved — check the camera, then scan the parcel again.`,
           { duration: 10000 }
         );
+      } else if (autoStoppedByDurationLimit) {
+        setIsRecording(false);
+        setRecordingStartedAt(null);
+        playErrorBeep();
+        toast.error(
+          `Recording for ${newTrackingId || 'parcel'} reached its ${maxDurationSeconds}s piece limit and auto-stopped — uploading to server automatically.`,
+          { id: `duration-limit-${recordId}`, duration: 10000 }
+        );
+        focusScanInput();
       } else if (autoStoppedBySizeLimit) {
         setIsRecording(false);
         setRecordingStartedAt(null);
@@ -724,6 +751,10 @@ export default function PackingStation() {
           { id: `size-limit-${recordId}`, duration: 10000 }
         );
         focusScanInput();
+      }
+      if (durationTimerRef.current !== null) {
+        window.clearTimeout(durationTimerRef.current);
+        durationTimerRef.current = null;
       }
       const statsPromise: Promise<RecordingStats | null> = session ? session.stop().catch(() => null) : Promise.resolve(null);
       if (activeSessionIdRef.current === sessionId) {
@@ -769,6 +800,7 @@ export default function PackingStation() {
             fps,
             videoBitrate: adaptiveBps,
             recordingStats: stats || undefined,
+            scannedTrackingId: options?.scannedTrackingId || newTrackingId || 'UNKNOWN',
             blob,
             timestamp: sessionStart,
             duration: finishedDuration
@@ -954,6 +986,7 @@ export default function PackingStation() {
       if (verdict.kind === 'invalid') {
         playErrorBeep();
         setWrongScan({ code: verdict.code, reason: verdict.reason, at: Date.now() });
+        setPendingScanConfirm(null);
         focusScanInput();
         return;
       }
@@ -972,19 +1005,72 @@ export default function PackingStation() {
             // keep the single session instead of splitting its video in two.
             const active = await getActiveRecordings();
             const currentActive = active.find(r => r.id === activeSessionIdRef.current);
-            if (currentActive && isDuplicateScan(currentActive.trackingId, scannedCode)) {
+            if (currentActive && (isDuplicateScan(currentActive.trackingId, scannedCode) || isDuplicateScan(currentActive.scannedTrackingId, scannedCode))) {
               toast('Already recording this tracking ID');
               focusScanInput();
               return;
             }
             await stopRecording();
           }
-          await startRecording(scannedCode);
+          // Resolve before capture: canonical tracking id + verified piece
+          // count. Ambiguous/unmatched scans wait for operator confirmation
+          // instead of linking to a guessed shipment. No answer from the
+          // server (offline) keeps the record-now behaviour.
+          let recordTrackingId = scannedCode;
+          let pieceCount: number | null = null;
+          const token = currentUser ? await currentUser.getIdToken().catch(() => null) : null;
+          if (token) {
+            const ctx = await resolveOrderContext(scannedCode, getApiBaseUrl(), token);
+            if (ctx.matchKind === 'ambiguous' && ctx.candidates.length > 0) {
+              setPendingScanConfirm({ scanned: scannedCode, candidates: ctx.candidates, notFound: false });
+              playErrorBeep();
+              focusScanInput();
+              return;
+            }
+            if (ctx.matchKind === 'none') {
+              setPendingScanConfirm({ scanned: scannedCode, candidates: [], notFound: true });
+              playErrorBeep();
+              focusScanInput();
+              return;
+            }
+            if (isVerifiedScanMatch(ctx)) {
+              recordTrackingId = ctx.canonicalTrackingId!;
+              pieceCount = orderPieceCount(ctx);
+            }
+          }
+          await startRecording(recordTrackingId, { scannedTrackingId: scannedCode, pieceCount });
         } catch (err) {
           console.error("Recording transition error:", err);
         }
       });
     }
+  };
+
+  // Operator confirmed a shipment (or chose to record an unmatched scan
+  // anyway): resolve the verified piece count, then start capture.
+  const startConfirmedRecording = async (canonicalTrackingId: string, scanned: string) => {
+    setPendingScanConfirm(null);
+    transitionQueue.current = transitionQueue.current.then(async () => {
+      try {
+        if (stopRecordingPromiseRef.current) {
+          await stopRecordingPromiseRef.current;
+        }
+        if (activeSessionIdRef.current) {
+          await stopRecording();
+        }
+        let pieceCount: number | null = null;
+        const token = currentUser ? await currentUser.getIdToken().catch(() => null) : null;
+        if (token) {
+          const ctx = await resolveOrderContext(canonicalTrackingId, getApiBaseUrl(), token);
+          if (isVerifiedScanMatch(ctx)) {
+            pieceCount = orderPieceCount(ctx);
+          }
+        }
+        await startRecording(canonicalTrackingId, { scannedTrackingId: scanned, pieceCount });
+      } catch (err) {
+        console.error("Confirmed recording error:", err);
+      }
+    });
   };
 
   const handleRestartStation = async () => {
@@ -1149,6 +1235,21 @@ export default function PackingStation() {
 
   return (
     <div className="flex-1 flex flex-col min-h-screen relative bg-surface-bg">
+      {pendingScanConfirm && (
+        <ScanMatchAlert
+          scannedCode={pendingScanConfirm.scanned}
+          candidates={pendingScanConfirm.candidates}
+          notFound={pendingScanConfirm.notFound}
+          onPick={(canonical) => void startConfirmedRecording(canonical, pendingScanConfirm.scanned)}
+          onRecordAnyway={pendingScanConfirm.notFound
+            ? () => void startConfirmedRecording(pendingScanConfirm.scanned, pendingScanConfirm.scanned)
+            : undefined}
+          onRescan={() => {
+            setPendingScanConfirm(null);
+            focusScanInput();
+          }}
+        />
+      )}
       {wrongScan && (
         <WrongScanAlert
           key={wrongScan.at}

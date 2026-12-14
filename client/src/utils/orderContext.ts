@@ -5,6 +5,7 @@
 // browser never talks to OMSGuru (buyer PII + shared rate budget).
 
 import { isMeeshoMarketplace } from './scanFlow';
+import { shipmentPieceCount } from './recordingDuration';
 
 export interface OrderLineItem {
   sku: string;
@@ -18,6 +19,8 @@ export interface OrderLineItem {
 }
 
 export type OrderContextSource = 'mapping' | 'forward-scan' | 'manual' | 'none';
+
+export type TrackingMatchKind = 'exact' | 'prefix' | 'suffix' | 'ambiguous' | 'none';
 
 export interface OrderContext {
   trackingId: string;
@@ -33,6 +36,13 @@ export interface OrderContext {
   statusGroup: string | null;
   items: OrderLineItem[];
   source: OrderContextSource;
+  // What the operator actually scanned vs the verified shipment it linked
+  // to (canonical). Equal for exact scans; null canonical + ambiguous/none
+  // means nothing was linked and recording must wait for confirmation.
+  scannedTrackingId: string;
+  canonicalTrackingId: string | null;
+  matchKind: TrackingMatchKind | null;
+  candidates: string[];
 }
 
 const SOURCES: OrderContextSource[] = ['mapping', 'forward-scan', 'manual', 'none'];
@@ -63,6 +73,7 @@ export async function resolveOrderContext(
   const fallback: OrderContext = {
     trackingId, orderId: null, marketplace: null, channel: null, isMeesho: false,
     statusId: null, status: null, statusGroup: null, items: [], source: 'none',
+    scannedTrackingId: trackingId, canonicalTrackingId: null, matchKind: null, candidates: [],
   };
   if (!trackingId || !apiUrl || !token || trackingId === 'UNKNOWN') return fallback;
 
@@ -85,7 +96,11 @@ export async function resolveOrderContext(
       const marketplace = textOrNull(data?.marketplace);
       const channel = textOrNull(data?.channel);
       return {
-        trackingId,
+        trackingId: textOrNull(data?.canonicalTrackingId) || textOrNull(data?.trackingId) || trackingId,
+        scannedTrackingId: textOrNull(data?.scannedTrackingId) || trackingId,
+        canonicalTrackingId: textOrNull(data?.canonicalTrackingId),
+        matchKind: (['exact', 'prefix', 'suffix', 'ambiguous', 'none'] as const).includes(data?.matchKind) ? data.matchKind : null,
+        candidates: Array.isArray(data?.candidates) ? data.candidates.filter((c: unknown) => typeof c === 'string') : [],
         orderId: data?.orderId || null,
         marketplace,
         channel,
@@ -125,6 +140,14 @@ export async function resolveOrderContext(
       marketplace,
       isMeesho: isMeeshoMarketplace(marketplace),
       source: 'mapping',
+      scannedTrackingId: trackingId,
+      canonicalTrackingId: textOrNull(data.mapping.tracking_id) || trackingId,
+      matchKind: (['exact', 'prefix', 'suffix', 'ambiguous', 'none'] as const).includes(data?.matchKind)
+        ? data.matchKind
+        : (textOrNull(data.mapping.tracking_id) === trackingId ? 'exact' : null),
+      candidates: Array.isArray(data?.candidates)
+        ? data.candidates.filter((c: unknown) => typeof c === 'string')
+        : (textOrNull(data.mapping.tracking_id) ? [textOrNull(data.mapping.tracking_id)!] : []),
     };
   } catch {
     return fallback;
@@ -156,6 +179,18 @@ export function mergeRefreshedOrder(prev: OrderContext | null, next: OrderContex
     return { ...prev, marketplace: next.marketplace, channel: next.channel, isMeesho: next.isMeesho };
   }
   return prev;
+}
+
+// Verified piece count for the duration limit: null until the shipment's
+// lines are known, so capture never starts on an unverified count.
+export function orderPieceCount(ctx: OrderContext | null | undefined): number | null {
+  return shipmentPieceCount(ctx?.items);
+}
+
+// The scan linked to exactly one verified shipment (exact/prefix/suffix).
+export function isVerifiedScanMatch(ctx: OrderContext | null | undefined): boolean {
+  return Boolean(ctx?.canonicalTrackingId)
+    && (ctx!.matchKind === 'exact' || ctx!.matchKind === 'prefix' || ctx!.matchKind === 'suffix');
 }
 
 // Orders the OMS no longer wants shipped: warn the packer before sealing.

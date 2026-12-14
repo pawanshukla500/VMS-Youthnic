@@ -125,3 +125,14 @@ describe('isKnownNonMeeshoTracking', () => {
     expect(isKnownNonMeeshoTracking(null)).toBe(false);
   });
 });
+
+describe('incomplete scans reach resolution (not the wrong-scan guard)', () => {
+  it('accepts the known malformed-scan shapes as tracking codes', () => {
+    // Missing carrier prefix (suffix of SF4729054594FPL), leading-zero
+    // fragment, and truncated prefix (SF4717812001FPL without the tail).
+    // The server links these only to a single verified shipment.
+    expect(classifyScan('4729054594FPL')).toMatchObject({ kind: 'tracking', code: '4729054594FPL' });
+    expect(classifyScan('068905FPL')).toMatchObject({ kind: 'tracking', code: '068905FPL' });
+    expect(classifyScan('SF4717812001F')).toMatchObject({ kind: 'tracking', code: 'SF4717812001F' });
+  });
+});
