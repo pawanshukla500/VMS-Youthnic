@@ -1,5 +1,29 @@
 # VMS-Youthnic - Agent Instructions
 
+## Agent setup: Graphify + taste-skill (REQUIRED at task start)
+
+Every coding agent MUST do this before code changes, and refresh again after:
+
+1. **Graphify** (repo graph; [Graphify-Labs/graphify](https://github.com/Graphify-Labs/graphify)).
+   If `graphify --version` fails, install per the project README
+   (`uv tool install graphifyy` on macOS/Linux, or `pip install graphifyy` /
+   `pipx install graphifyy` on Windows; the PyPI package is `graphifyy`, the
+   CLI is `graphify`), then verify with `graphify --version`. Refresh the
+   graph at the start of the task with `graphify update .` (code-only, no LLM
+   key needed) and consult it before editing: `graphify explain "<symbol>"`,
+   `graphify query "<question>"`, `graphify path "<A>" "<B>"`. Output lands in
+   `graphify-out/` (gitignored — generated files are never committed). After
+   code changes, run `graphify update .` again so the graph reflects the
+   branch being reviewed.
+2. **taste-skill** ([leonxlnx/taste-skill](https://github.com/leonxlnx/taste-skill)):
+   installed in this repo at `.agents/skills/design-taste-frontend/`
+   (SKILL.md + scripts + references; the 33 MB template `assets/` are not
+   committed — reinstall with
+   `git clone --depth 1 https://github.com/leonxlnx/taste-skill` and copy
+   `skills/taste-skill/` there if missing). Load it before ANY UI change and
+   apply it to every new or changed screen, tab, and layout, alongside the
+   existing design system (Tailwind tokens in `client/src/index.css`).
+
 ## Project Structure
 - **Monorepo** with two packages:
   - `server/` - Fastify + TypeScript API (PostgreSQL, Firebase Admin)
@@ -332,6 +356,24 @@ docker-compose -f docker-compose.hostinger.yml up --build
   bucket's soft delete if one was wrong).
 - Admin: `GET /api/admin/duplicate-recordings/preview` (dry run) and
   `POST /api/admin/duplicate-recordings/cleanup` (run now), own org only.
+
+- Incomplete scans (`server/src/trackingMatch.ts`, `resolveScanTracking`):
+  exact match first, then carrier-aware prefix/suffix fragments inside the
+  operator's organization. A fragment links only when it identifies exactly
+  one verified shipment (`4729054594FPL` -> `SF4729054594FPL` suffix,
+  `068905FPL` leading-zero suffix, `SF4717812001F` -> `SF4717812001FPL`
+  prefix); zero/multiple matches never auto-link — the packing page shows
+  `ScanMatchAlert` (pick / rescan / record-anyway) and waits before linking.
+  Resolve/order-context/mappings responses carry `scannedTrackingId`,
+  `canonicalTrackingId`, `matchKind`, `candidates`; recordings keep the
+  original scan in `scannedTrackingId` (IndexedDB session + queue record).
+- Piece-count duration limit (`client/src/utils/recordingDuration.ts`):
+  capture starts after the scan resolves with a verified piece count
+  (sum of line quantities); auto-stop at 1 pc = 20 s, 4 pcs = 80 s,
+  10 pcs = 213 s, else 20 s/piece fallback (no other approved rule exists).
+  Measured from capture start, independent of the upload queue. The
+  "record anyway" override for unmatched scans has no verified count, so
+  only the 150 MB cap applies there.
 
 ## Order details on the packing page
 - Order context (marketplace, SKUs, photos) is looked up by tracking id only.

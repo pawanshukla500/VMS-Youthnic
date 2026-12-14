@@ -51,6 +51,13 @@ import {
   parseExcludedMarketplaces,
   MarketplaceOrderItem,
 } from './forwardScan/mappers';
+import {
+  classifyTrackingMatch,
+  escapeLikeLiteral,
+  isFuzzyEligible,
+  normalizeTrackingCode,
+  TrackingMatch,
+} from './trackingMatch';
 import { resolveDataSyncSource, describeForwardScanSource, forwardScanSourceWarning, openForwardScanSource } from './forwardScan/source';
 import {
   copyOneForwardScanOrder,
@@ -1622,6 +1629,52 @@ async function findSyncedOrder(organizationId: string, trackingId: string): Prom
   return res.rows[0] || null;
 }
 
+// Incomplete-scan candidates inside one organization (the tenancy scope =
+// the operator's authorized accounts/marketplaces): prefix or suffix LIKE
+// hits in the shipment tables. Bounded: at most 5 ids per table, and a full
+// page is reported as ambiguous by the caller rather than risking a false
+// "unique" link. Patterns are bound params with LIKE metachars escaped.
+const FUZZY_CANDIDATE_LIMIT = 5;
+
+async function findFuzzyTrackingIds(organizationId: string, scanned: string): Promise<string[]> {
+  const code = normalizeTrackingCode(scanned);
+  if (!code || !isFuzzyEligible(code)) return [];
+  const literal = escapeLikeLiteral(code);
+  const prefixPattern = `${literal}%`;
+  const suffixPattern = `%${literal}`;
+  const [orders, mappings] = await Promise.all([
+    pool.query(
+      `SELECT tracking_id FROM marketplace_orders
+       WHERE organization_id = $1 AND (tracking_id LIKE $2 ESCAPE '\' OR tracking_id LIKE $3 ESCAPE '\')
+       LIMIT $4`,
+      [organizationId, prefixPattern, suffixPattern, FUZZY_CANDIDATE_LIMIT],
+    ),
+    pool.query(
+      `SELECT tracking_id FROM marketplace_order_mappings
+       WHERE organization_id = $1 AND (tracking_id LIKE $2 ESCAPE '\' OR tracking_id LIKE $3 ESCAPE '\')
+       LIMIT $4`,
+      [organizationId, prefixPattern, suffixPattern, FUZZY_CANDIDATE_LIMIT],
+    ),
+  ]);
+  return [...new Set([
+    ...orders.rows.map((r: any) => r.tracking_id),
+    ...mappings.rows.map((r: any) => r.tracking_id),
+  ].filter((v: unknown) => typeof v === 'string'))];
+}
+
+// Resolve a possibly incomplete scan against verified shipment records in
+// scope. Exact shipment-table rows win; a unique prefix/suffix fragment
+// links; zero or multiple plausible shipments never auto-link.
+async function resolveScanTracking(organizationId: string, scanned: string): Promise<TrackingMatch> {
+  const code = normalizeTrackingCode(scanned);
+  if (!code) return { kind: 'none', canonicalTrackingId: null, candidates: [] };
+  const ids = await findFuzzyTrackingIds(organizationId, code);
+  if (ids.length >= FUZZY_CANDIDATE_LIMIT * 2) {
+    return { kind: 'ambiguous', canonicalTrackingId: null, candidates: [...new Set(ids)].sort().slice(0, 10) };
+  }
+  return classifyTrackingMatch(code, ids);
+}
+
 // Synced order for a scan; on a miss (AWB newer than the last copy run, or
 // older than the 3-day window) read just that AWB from the Forward Scan
 // database — still no OMSGuru call. Used by the packing page, the upload
@@ -1645,6 +1698,21 @@ async function findOrCopySyncedOrder(organizationId: string, trackingId: string)
         forwardScanLookupWarnedAt = Date.now();
         console.warn('Forward Scan order lookup skipped:', err instanceof Error ? err.message : err);
       }
+    }
+  }
+
+  // Incomplete scan (missing carrier prefix, truncated tail, leading-zero
+  // fragment): link only when the fragment identifies exactly one verified
+  // shipment in this organization. Ambiguous fragments never auto-link.
+  if (isFuzzyEligible(trackingId)) {
+    try {
+      const match = await resolveScanTracking(organizationId, trackingId);
+      if (match.canonicalTrackingId && (match.kind === 'prefix' || match.kind === 'suffix')) {
+        const canonical = await findSyncedOrder(organizationId, match.canonicalTrackingId);
+        if (canonical) return canonical;
+      }
+    } catch (err) {
+      console.warn('Fuzzy tracking resolution skipped:', err instanceof Error ? err.message : err);
     }
   }
 
@@ -2942,7 +3010,7 @@ server.register(async (protectedRoutes) => {
     
     try {
       const mappingRes = await pool.query(
-        `SELECT order_id, marketplace, rename_order
+        `SELECT tracking_id, order_id, marketplace, rename_order
          FROM marketplace_order_mappings
          WHERE organization_id = $1 AND tracking_id = $2
          LIMIT 1`,
@@ -2953,6 +3021,24 @@ server.register(async (protectedRoutes) => {
       const synced = !mappingRes.rows[0] && normalizedTrackingId !== 'UNKNOWN'
         ? await findOrCopySyncedOrder(user.organization_id, normalizedTrackingId)
         : null;
+      // Incomplete tracking id on the recording itself: a unique verified
+      // shipment in scope supplies the marketplace/order (retention + filing).
+      if (!mappingRes.rows[0] && !synced && normalizedTrackingId !== 'UNKNOWN') {
+        try {
+          const fuzzy = await resolveScanTracking(user.organization_id, normalizedTrackingId);
+          if (fuzzy.canonicalTrackingId) {
+            const fuzzyRes = await pool.query(
+              `SELECT tracking_id, order_id, marketplace, rename_order
+               FROM marketplace_order_mappings
+               WHERE organization_id = $1 AND tracking_id = $2 LIMIT 1`,
+              [user.organization_id, fuzzy.canonicalTrackingId],
+            );
+            if (fuzzyRes.rows[0]) mappingRes.rows[0] = fuzzyRes.rows[0];
+          }
+        } catch {
+          // Exact-only fallback stands.
+        }
+      }
       const mappingOrderId = mappingRes.rows[0]?.rename_order === false ? null : mappingRes.rows[0]?.order_id;
       const resolvedOrderId = normalizeIdentifier(orderId) || mappingOrderId || (synced ? recordingOrderId(synced) : null) || null;
       const resolvedMarketplace = normalizeMarketplace(marketplace) || mappingRes.rows[0]?.marketplace || synced?.marketplace || null;
@@ -3133,13 +3219,29 @@ server.register(async (protectedRoutes) => {
       if (res.rows[0]) {
         const row = res.rows[0];
         // Acknowledged-only Ajio rows file the video under Ajio, no rename.
-        return { mapping: { ...row, order_id: row.rename_order === false ? null : row.order_id }, source: 'mapping' };
+        return {
+          mapping: { ...row, order_id: row.rename_order === false ? null : row.order_id },
+          source: 'mapping',
+          scannedTrackingId: trackingId,
+          canonicalTrackingId: row.tracking_id,
+          matchKind: 'exact' as const,
+          candidates: [row.tracking_id],
+        };
       }
 
       // The upload worker names/files each video from this answer: without
       // an Order Imports row, use the synced Forward Scan order.
       const synced = await findOrCopySyncedOrder(user.organization_id, trackingId);
-      if (!synced) return { mapping: null };
+      if (!synced) {
+        const fuzzy = await resolveScanTracking(user.organization_id, trackingId).catch(() => null);
+        return {
+          mapping: null,
+          scannedTrackingId: trackingId,
+          canonicalTrackingId: fuzzy?.canonicalTrackingId ?? null,
+          matchKind: fuzzy?.kind ?? 'none',
+          candidates: fuzzy?.candidates ?? [],
+        };
+      }
       return {
         mapping: {
           tracking_id: synced.tracking_id,
@@ -3148,6 +3250,10 @@ server.register(async (protectedRoutes) => {
           imported_at: synced.synced_at,
         },
         source: 'synced',
+        scannedTrackingId: trackingId,
+        canonicalTrackingId: synced.tracking_id,
+        matchKind: classifyTrackingMatch(trackingId, [synced.tracking_id]).kind,
+        candidates: [synced.tracking_id],
       };
     } catch (err) {
       console.error(err);
@@ -3175,7 +3281,7 @@ server.register(async (protectedRoutes) => {
     try {
       const [mappingRes, order] = await Promise.all([
         pool.query(
-          `SELECT order_id, marketplace, rename_order
+          `SELECT tracking_id, order_id, marketplace, rename_order
            FROM marketplace_order_mappings
            WHERE organization_id = $1 AND tracking_id = ANY($2::text[])
            LIMIT 1`,
@@ -3184,8 +3290,20 @@ server.register(async (protectedRoutes) => {
         findOrCopySyncedOrder(user.organization_id, trackingId),
       ]);
 
-      const mapping = mappingRes.rows[0] || null;
+      let mapping = mappingRes.rows[0] || null;
       const items = order ? await resolveItemImages(user.organization_id, order.items) : [];
+      const fuzzyMatch = (!mapping && !order)
+        ? await resolveScanTracking(user.organization_id, trackingId).catch(() => null)
+        : null;
+      if (!mapping && !order && fuzzyMatch?.canonicalTrackingId) {
+        const fuzzyRes = await pool.query(
+          `SELECT tracking_id, order_id, marketplace, rename_order
+           FROM marketplace_order_mappings
+           WHERE organization_id = $1 AND tracking_id = $2 LIMIT 1`,
+          [user.organization_id, fuzzyMatch.canonicalTrackingId],
+        );
+        mapping = fuzzyRes.rows[0] || null;
+      }
       const mappingMarketplace = normalizeMarketplace(mapping?.marketplace);
       const marketplace = mappingMarketplace || order?.marketplace || null;
       const ajio = isAjioMarketplace(marketplace);
@@ -3195,7 +3313,15 @@ server.register(async (protectedRoutes) => {
         : rawOrderId;
 
       return {
-        trackingId,
+        trackingId: order?.tracking_id || mapping?.tracking_id || trackingId,
+        scannedTrackingId: trackingId,
+        canonicalTrackingId: order?.tracking_id || mapping?.tracking_id || null,
+        matchKind: (order?.tracking_id || mapping?.tracking_id)
+          ? classifyTrackingMatch(trackingId, [order?.tracking_id || mapping?.tracking_id]).kind
+          : (fuzzyMatch?.kind ?? 'none'),
+        candidates: (order?.tracking_id || mapping?.tracking_id)
+          ? [order?.tracking_id || mapping?.tracking_id]
+          : (fuzzyMatch?.candidates ?? []),
         orderId,
         marketplace,
         channel: order?.channel_name || null,

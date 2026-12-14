@@ -53,7 +53,7 @@ export function DashboardOrdersTab() {
   const [offset, setOffset] = useState(0);
   const [syncing, setSyncing] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<any | null>(null);
-  const [modalTab, setModalTab] = useState<'workflow' | 'details'>('workflow');
+  const [modalTab, setModalTab] = useState<'trail' | 'details'>('trail');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const selectedOrderLifecycleState: OrderInputState | undefined = useMemo(() => {
@@ -530,10 +530,10 @@ export function DashboardOrdersTab() {
                             type="button"
                             onClick={() => {
                               setSelectedOrder(order);
-                              setModalTab('workflow');
+                              setModalTab('trail');
                             }}
                             className="px-2.5 py-1 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary font-semibold text-xs inline-flex items-center gap-1 transition-colors border border-primary/20 shadow-2xs"
-                            title="View 38-node Order Lifecycle Workflow Trail"
+                            title="View 38-node Order Lifecycle Trail"
                           >
                             <Workflow className="w-3.5 h-3.5" />
                             Workflow
@@ -614,15 +614,15 @@ export function DashboardOrdersTab() {
             <div className="px-6 pt-2 border-b border-border-subtle flex gap-4 bg-surface-container-lowest">
               <button
                 type="button"
-                onClick={() => setModalTab('workflow')}
+                onClick={() => setModalTab('trail')}
                 className={`pb-2.5 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-all cursor-pointer ${
-                  modalTab === 'workflow'
+                  modalTab === 'trail'
                     ? 'border-primary text-primary font-bold'
                     : 'border-transparent text-secondary hover:text-on-surface'
                 }`}
               >
                 <Workflow className="w-3.5 h-3.5" />
-                Lifecycle Workflow Trail (38 Nodes)
+                Lifecycle Trail (38 Nodes)
               </button>
               <button
                 type="button"
@@ -640,7 +640,7 @@ export function DashboardOrdersTab() {
 
             {/* Modal Body */}
             <div className="p-6 overflow-y-auto space-y-6">
-              {modalTab === 'workflow' ? (
+              {modalTab === 'trail' ? (
                 <OrderLifecycleTrail
                   order={selectedOrderLifecycleState}
                   showScenarioWorkbench={true}

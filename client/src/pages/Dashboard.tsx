@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import useSWR from 'swr';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
@@ -10,7 +10,6 @@ import {
   RefreshCw,
   Settings as SettingsIcon,
   Truck,
-  Workflow,
 } from 'lucide-react';
 import { authFetch } from '../utils/authFetch';
 import { getApiBaseUrl } from '../utils/apiBase';
@@ -19,7 +18,6 @@ import { DashboardOverviewTab } from '../components/dashboard/DashboardOverviewT
 import { DashboardOrdersTab } from '../components/dashboard/DashboardOrdersTab';
 import { DashboardAnalyticsTab } from '../components/dashboard/DashboardAnalyticsTab';
 import { DashboardLogisticsTab } from '../components/dashboard/DashboardLogisticsTab';
-import { OrderLifecycleTrail } from '../components/orders/OrderLifecycleTrail';
 
 const fetcher = async (url: string) => {
   const res = await authFetch(url);
@@ -27,14 +25,28 @@ const fetcher = async (url: string) => {
   return res.json();
 };
 
-type DashboardTabKey = 'overview' | 'orders' | 'workflow' | 'analytics' | 'logistics';
+type DashboardTabKey = 'overview' | 'orders' | 'analytics' | 'logistics';
+
+const SUPPORTED_TABS: readonly DashboardTabKey[] = ['overview', 'orders', 'analytics', 'logistics'];
 
 export default function Dashboard() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const API_URL = getApiBaseUrl();
 
-  const activeTab: DashboardTabKey = (searchParams.get('tab') as DashboardTabKey) || 'overview';
+  const rawTab = searchParams.get('tab');
+  const activeTab: DashboardTabKey = SUPPORTED_TABS.includes(rawTab as DashboardTabKey) ? (rawTab as DashboardTabKey) : 'overview';
+
+  // Legacy links (?tab=workflow) and typos land on Overview; drop the bad param.
+  useEffect(() => {
+    if (rawTab && !SUPPORTED_TABS.includes(rawTab as DashboardTabKey)) {
+      setSearchParams((prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete('tab');
+        return next;
+      }, { replace: true });
+    }
+  }, [rawTab, setSearchParams]);
 
   const setTab = (tab: DashboardTabKey) => {
     setSearchParams((prev) => {
@@ -119,12 +131,6 @@ export default function Dashboard() {
             label="Orders Hub"
           />
           <TabButton
-            active={activeTab === 'workflow'}
-            onClick={() => setTab('workflow')}
-            icon={<Workflow className="w-4 h-4" />}
-            label="Order Workflow Trail"
-          />
-          <TabButton
             active={activeTab === 'analytics'}
             onClick={() => setTab('analytics')}
             icon={<BarChart3 className="w-4 h-4" />}
@@ -161,10 +167,6 @@ export default function Dashboard() {
             )}
 
             {activeTab === 'orders' && <DashboardOrdersTab />}
-
-            {activeTab === 'workflow' && (
-              <OrderLifecycleTrail showScenarioWorkbench={true} />
-            )}
 
             {activeTab === 'analytics' && stats && (
               <DashboardAnalyticsTab

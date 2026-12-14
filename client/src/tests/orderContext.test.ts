@@ -40,6 +40,7 @@ describe('resolveOrderContext', () => {
         { sku: 'B2-2002_M', title: null, quantity: 1, imageUrl: 'https://img/y.jpeg', channelOrderId: null, subOrderId: null, imageMatch: 'style' },
       ],
       source: 'forward-scan',
+      scannedTrackingId: 'TRACK-1', canonicalTrackingId: null, matchKind: null, candidates: [],
     });
     expect(vi.mocked(fetch).mock.calls[0][0]).toContain('/api/order-context/resolve');
   });
@@ -80,6 +81,7 @@ describe('resolveOrderContext', () => {
     expect(ctx).toEqual({
       trackingId: 'TRACK-9', orderId: null, marketplace: null, channel: null, isMeesho: false,
       statusId: null, status: null, statusGroup: null, items: [], source: 'none',
+      scannedTrackingId: 'TRACK-9', canonicalTrackingId: null, matchKind: null, candidates: [],
     });
   });
 
@@ -96,6 +98,7 @@ describe('shouldAutoRefreshOrder', () => {
   const base = {
     trackingId: 'VL0085597228896', orderId: null, marketplace: null, channel: null, isMeesho: false,
     statusId: null, status: null, statusGroup: null, items: [] as any[], source: 'none' as const,
+    scannedTrackingId: 'VL0085597228896', canonicalTrackingId: 'VL0085597228896', matchKind: 'exact' as const, candidates: ['VL0085597228896'],
   };
 
   it('keeps looking while the parcel has no SKU lines, up to the cap', () => {

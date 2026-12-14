@@ -73,6 +73,7 @@ export interface VMSDB extends DBSchema {
       // rewrote all of them. New sessions keep this empty and store chunks
       // in `recording_chunks`; old sessions are still read for recovery.
       chunks: BlobPart[];
+      scannedTrackingId?: string;
       startTimestamp: number;
     }
   };
@@ -156,7 +157,7 @@ export async function ensurePersistentStorage(): Promise<boolean> {
 }
 
 // --- Active Recording (Crash Recovery) ---
-export async function startRecordingSession(id: string, trackingId: string, stationId: string, packerId: string, orderId?: string, marketplace?: string, mimeType?: string, organizationId?: string) {
+export async function startRecordingSession(id: string, trackingId: string, stationId: string, packerId: string, orderId?: string, marketplace?: string, mimeType?: string, organizationId?: string, scannedTrackingId?: string) {
   const db = await initDB();
   await db.put('active_recording', {
     id,
@@ -167,6 +168,7 @@ export async function startRecordingSession(id: string, trackingId: string, stat
     orderId,
     marketplace,
     mimeType,
+    scannedTrackingId: scannedTrackingId || trackingId,
     chunks: [],
     startTimestamp: Date.now()
   });
@@ -254,7 +256,7 @@ export async function pruneOrphanChunks(): Promise<number> {
 }
 
 // --- General Queue ---
-export async function addRecording(recording: { id: string, trackingId: string, stationId: string, packerId: string, blob: Blob, timestamp: number, duration: number, organizationId?: string, orderId?: string, marketplace?: string, width?: number, height?: number, fps?: number, videoBitrate?: number, recordingStats?: RecordingStats }) {
+export async function addRecording(recording: { id: string, trackingId: string, stationId: string, packerId: string, blob: Blob, timestamp: number, duration: number, organizationId?: string, orderId?: string, marketplace?: string, width?: number, height?: number, fps?: number, videoBitrate?: number, recordingStats?: RecordingStats, scannedTrackingId?: string }) {
   const db = await initDB();
   await db.put('recordings', {
     ...recording,
