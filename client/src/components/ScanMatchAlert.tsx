@@ -49,16 +49,16 @@ export function ScanMatchAlert({
       aria-labelledby="scan-match-title"
       aria-describedby="scan-match-reason"
       onKeyDown={handleKeyDown}
-      className="fixed inset-0 z-[76] flex items-center justify-center p-4 bg-black/60"
+      className="fixed inset-0 z-[76] flex items-center justify-center p-4 bg-black/60 overflow-y-auto"
     >
-      <div className="w-full max-w-lg rounded-2xl bg-surface-card border-2 border-warning shadow-2xl overflow-hidden">
+      <div className="w-full max-w-lg max-h-full flex flex-col rounded-2xl bg-surface-card border-2 border-warning shadow-2xl overflow-hidden">
         <div className="bg-warning text-black px-5 py-3 flex items-center gap-3">
           <span className="material-symbols-outlined text-[32px]" aria-hidden="true">help</span>
           <p id="scan-match-title" className="text-xl font-extrabold uppercase tracking-wide leading-tight">
             {notFound ? 'Shipment not found yet' : 'Confirm the shipment'}
           </p>
         </div>
-        <div className="p-5 space-y-3">
+        <div className="p-5 space-y-3 min-h-0 overflow-y-auto">
           <p className="font-technical text-lg font-bold text-on-surface break-all bg-surface-container rounded-lg px-3 py-2">
             {scannedCode || '(empty)'}
           </p>
@@ -83,10 +83,10 @@ export function ScanMatchAlert({
             </div>
           )}
         </div>
-        <div className="px-5 pb-5 flex flex-wrap gap-2">
+        <div className="px-5 pb-5 flex flex-wrap gap-2 shrink-0">
           <button
             type="button"
-            autoFocus={candidates.length === 0 && !onRecordAnyway}
+            autoFocus={candidates.length === 0}
             onClick={onRescan}
             className="px-4 py-2 rounded-lg bg-primary text-white font-semibold text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
           >
