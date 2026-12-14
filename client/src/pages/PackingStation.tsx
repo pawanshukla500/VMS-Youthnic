@@ -991,6 +991,9 @@ export default function PackingStation() {
         return;
       }
       setWrongScan(null);
+      // A newer tracking scan supersedes any older confirmation dialog:
+      // picking its stale shipment must never stop this recording.
+      setPendingScanConfirm(null);
 
       // Tracking scan: stop the current parcel (if any), start this one.
       playBeep();
