@@ -139,10 +139,10 @@ export default function OrderImports() {
             title="Daily Marketplace Data"
             description="Excel columns supported: Shipment Tracker, Channel Order Id, Channel Name. Ajio uses ExtraInfo as Order ID and renames videos only to FN…/EX… order numbers."
             action={
-              <label className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-border-heavy bg-surface-bg text-on-surface cursor-pointer hover:bg-surface-container shrink-0">
+              <label className="inline-flex items-center gap-2 min-h-11 px-4 py-2 rounded-lg border border-border-heavy bg-surface-bg text-on-surface cursor-pointer hover:bg-surface-container shrink-0 focus-within:ring-2 focus-within:ring-primary focus-within:ring-offset-2 focus-within:ring-offset-surface-bg">
                 <span className="material-symbols-outlined text-sm">upload_file</span>
                 Select File
-                <input type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={readCsvFile} className="hidden" />
+                <input type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={readCsvFile} className="sr-only" aria-label="Select Excel or CSV file" />
               </label>
             }
           />
@@ -154,6 +154,7 @@ export default function OrderImports() {
                   <span className="font-metadata text-metadata text-secondary uppercase tracking-wider">Paste CSV data</span>
                 </div>
                 <textarea
+                  aria-label="Paste CSV data"
                   value={csv}
                   onChange={(event) => {
                     setSelectedFile(null);
@@ -237,8 +238,10 @@ export default function OrderImports() {
                   onChange={(event) => setSearch(event.target.value)}
                   className="bg-surface-bg border border-border-heavy rounded-lg px-3 py-2 text-body-sm text-on-surface focus:outline-none focus:border-primary"
                   placeholder="Search tracking or order"
+                  aria-label="Search tracking or order"
                 />
                 <select
+                  aria-label="Filter mappings by marketplace"
                   value={marketplace}
                   onChange={(event) => setMarketplace(event.target.value)}
                   className="bg-surface-bg border border-border-heavy rounded-lg px-3 py-2 text-body-sm text-on-surface focus:outline-none focus:border-primary"
@@ -258,9 +261,10 @@ export default function OrderImports() {
             </div>
           )}
           {error && (
-            <div className="m-5 p-4 rounded-lg bg-critical/10 text-critical border border-critical/20 flex items-center gap-2">
+            <div className="m-5 p-4 rounded-lg bg-critical/10 text-critical border border-critical/20 flex flex-wrap items-center gap-2">
               <span className="material-symbols-outlined text-sm">error</span>
               {error.message}
+              <button type="button" onClick={() => void mutate()} className="ml-auto min-h-11 px-3 rounded-lg border border-critical/30 font-semibold text-sm shrink-0">Retry</button>
             </div>
           )}
           {!isLoading && !error && (
@@ -328,8 +332,10 @@ export default function OrderImports() {
                   onChange={(event) => setUnmappedSearch(event.target.value)}
                   className="bg-surface-bg border border-border-heavy rounded-lg px-3 py-2 text-body-sm text-on-surface focus:outline-none focus:border-primary"
                   placeholder="Search tracking"
+                  aria-label="Search unmapped recordings"
                 />
                 <select
+                  aria-label="Filter unmapped by stage"
                   value={unmappedStage}
                   onChange={(event) => setUnmappedStage(event.target.value)}
                   className="bg-surface-bg border border-border-heavy rounded-lg px-3 py-2 text-body-sm text-on-surface focus:outline-none focus:border-primary"
@@ -348,9 +354,10 @@ export default function OrderImports() {
             </div>
           )}
           {unmappedError && (
-            <div className="m-5 p-4 rounded-lg bg-critical/10 text-critical border border-critical/20 flex items-center gap-2">
+            <div className="m-5 p-4 rounded-lg bg-critical/10 text-critical border border-critical/20 flex flex-wrap items-center gap-2">
               <span className="material-symbols-outlined text-sm">error</span>
               {unmappedError.message}
+              <button type="button" onClick={() => void mutateUnmapped()} className="ml-auto min-h-11 px-3 rounded-lg border border-critical/30 font-semibold text-sm shrink-0">Retry</button>
             </div>
           )}
           {!unmappedLoading && !unmappedError && (

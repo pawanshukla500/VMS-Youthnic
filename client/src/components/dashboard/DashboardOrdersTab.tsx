@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { authFetch } from '../../utils/authFetch';
 import { getApiBaseUrl } from '../../utils/apiBase';
-import { Card, EmptyState, SafeImage } from '../ui';
+import { backdropClose, Card, EmptyState, SafeImage, useDialogBehavior } from '../ui';
 import { CarrierBadge, MarketplaceLogoBadge, PaymentGatewayBadge } from '../LogisticsBadges';
 import { CARRIER_REGISTRY, detectCarrier } from '../../utils/logisticsLogos';
 import { OrderLifecycleTrail } from '../orders/OrderLifecycleTrail';
@@ -95,15 +95,7 @@ export function DashboardOrdersTab() {
     };
   }, [selectedOrder]);
 
-  React.useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && selectedOrder) {
-        setSelectedOrder(null);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedOrder]);
+  const panelRef = useDialogBehavior(Boolean(selectedOrder), () => setSelectedOrder(null));
 
   const query = new URLSearchParams({
     limit: String(PAGE_SIZE),
@@ -220,12 +212,31 @@ export function DashboardOrdersTab() {
       </div>
 
       {/* Sub-Tabs: All / Packed / Pending / Flyer / Issues */}
-      <div className="border-b border-border-subtle flex flex-wrap gap-2" role="tablist" aria-label="Order status sub-tabs">
+      <div
+        className="border-b border-border-subtle flex flex-wrap gap-2"
+        role="tablist"
+        aria-label="Order status sub-tabs"
+        onKeyDown={(e) => {
+          const tabs = ['all', 'packed', 'pending', 'flyer', 'issues'] as const;
+          const idx = tabs.indexOf(subTab);
+          let next: (typeof tabs)[number] | null = null;
+          if (e.key === 'ArrowRight') next = tabs[(idx + 1) % tabs.length];
+          else if (e.key === 'ArrowLeft') next = tabs[(idx - 1 + tabs.length) % tabs.length];
+          else if (e.key === 'Home') next = tabs[0];
+          else if (e.key === 'End') next = tabs[tabs.length - 1];
+          if (next) {
+            e.preventDefault();
+            setSubTab(next);
+            setOffset(0);
+            document.getElementById(`orders-subtab-${next}`)?.focus();
+          }
+        }}
+      >
         <OrderTabButton
           label="All Orders"
           icon={<Layers className="w-4 h-4" />}
           count={totalCount}
-          active={subTab === 'all'}
+          id="orders-subtab-all" tabIndex={subTab === 'all' ? 0 : -1} active={subTab === 'all'}
           onClick={() => {
             setSubTab('all');
             setOffset(0);
@@ -234,7 +245,7 @@ export function DashboardOrdersTab() {
         <OrderTabButton
           label="Packed / Recorded"
           icon={<PackageCheck className="w-4 h-4" />}
-          active={subTab === 'packed'}
+          id="orders-subtab-packed" tabIndex={subTab === 'packed' ? 0 : -1} active={subTab === 'packed'}
           onClick={() => {
             setSubTab('packed');
             setOffset(0);
@@ -243,7 +254,7 @@ export function DashboardOrdersTab() {
         <OrderTabButton
           label="Pending Queue"
           icon={<PackageOpen className="w-4 h-4" />}
-          active={subTab === 'pending'}
+          id="orders-subtab-pending" tabIndex={subTab === 'pending' ? 0 : -1} active={subTab === 'pending'}
           onClick={() => {
             setSubTab('pending');
             setOffset(0);
@@ -252,7 +263,7 @@ export function DashboardOrdersTab() {
         <OrderTabButton
           label="Meesho Flyer Linked"
           icon={<ShoppingBag className="w-4 h-4" />}
-          active={subTab === 'flyer'}
+          id="orders-subtab-flyer" tabIndex={subTab === 'flyer' ? 0 : -1} active={subTab === 'flyer'}
           onClick={() => {
             setSubTab('flyer');
             setOffset(0);
@@ -261,7 +272,7 @@ export function DashboardOrdersTab() {
         <OrderTabButton
           label="Cancelled & Issues"
           icon={<AlertTriangle className="w-4 h-4" />}
-          active={subTab === 'issues'}
+          id="orders-subtab-issues" tabIndex={subTab === 'issues' ? 0 : -1} active={subTab === 'issues'}
           onClick={() => {
             setSubTab('issues');
             setOffset(0);
@@ -276,17 +287,20 @@ export function DashboardOrdersTab() {
           <input
             type="text"
             placeholder="Search tracking AWB, order ID, or SKU..."
+            aria-label="Search orders"
             value={search}
             onChange={(e) => {
               setSearch(e.target.value);
               setOffset(0);
             }}
-            className="w-full pl-10 pr-4 py-2 bg-white border border-border-heavy rounded-xl text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all shadow-xs"
+            className="w-full pl-10 pr-4 py-2 bg-surface-card border border-border-heavy rounded-xl text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all shadow-xs"
           />
           {search && (
             <button
+              type="button"
+              aria-label="Clear search"
               onClick={() => setSearch('')}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-secondary hover:text-on-surface"
+              className="absolute right-1 top-1/2 -translate-y-1/2 min-h-11 min-w-11 inline-flex items-center justify-center text-secondary hover:text-on-surface rounded-lg"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -295,11 +309,12 @@ export function DashboardOrdersTab() {
 
         {/* Carrier Filter */}
         <div className="md:col-span-4 flex items-center gap-1.5">
-          <label className="text-xs font-semibold text-secondary shrink-0">Courier:</label>
+          <label htmlFor="orders-carrier-filter" className="text-xs font-semibold text-secondary shrink-0">Courier:</label>
           <select
+            id="orders-carrier-filter"
             value={carrierFilter}
             onChange={(e) => setCarrierFilter(e.target.value)}
-            className="w-full bg-white border border-border-heavy rounded-xl px-3 py-2 text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all shadow-2xs"
+            className="w-full bg-surface-card border border-border-heavy rounded-xl px-3 py-2 text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all shadow-2xs"
           >
             <option value="all">All Couriers & Logistics</option>
             {Object.values(CARRIER_REGISTRY).map((c) => (
@@ -312,14 +327,15 @@ export function DashboardOrdersTab() {
 
         {/* Marketplace Filter */}
         <div className="md:col-span-3 flex items-center gap-1.5">
-          <label className="text-xs font-semibold text-secondary shrink-0">Marketplace:</label>
+          <label htmlFor="orders-marketplace-filter" className="text-xs font-semibold text-secondary shrink-0">Marketplace:</label>
           <select
+            id="orders-marketplace-filter"
             value={marketplaceFilter}
             onChange={(e) => {
               setMarketplaceFilter(e.target.value);
               setOffset(0);
             }}
-            className="w-full bg-white border border-border-heavy rounded-xl px-3 py-2 text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all shadow-2xs"
+            className="w-full bg-surface-card border border-border-heavy rounded-xl px-3 py-2 text-xs text-on-surface focus:outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary transition-all shadow-2xs"
           >
             <option value="all">All Marketplaces</option>
             <option value="Meesho">Meesho</option>
@@ -532,7 +548,7 @@ export function DashboardOrdersTab() {
                               setSelectedOrder(order);
                               setModalTab('trail');
                             }}
-                            className="px-2.5 py-1 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary font-semibold text-xs inline-flex items-center gap-1 transition-colors border border-primary/20 shadow-2xs"
+                            className="min-h-11 px-2.5 py-1.5 rounded-lg bg-primary/10 hover:bg-primary/20 text-primary font-semibold text-xs inline-flex items-center gap-1 transition-colors border border-primary/20 shadow-2xs"
                             title="View 38-node Order Lifecycle Trail"
                           >
                             <Workflow className="w-3.5 h-3.5" />
@@ -544,7 +560,7 @@ export function DashboardOrdersTab() {
                               setSelectedOrder(order);
                               setModalTab('details');
                             }}
-                            className="px-2.5 py-1 rounded-lg bg-surface-container-low hover:bg-surface-container text-secondary hover:text-on-surface font-medium text-xs inline-flex items-center gap-1 transition-colors border border-border-subtle"
+                            className="min-h-11 px-2.5 py-1.5 rounded-lg bg-surface-container-low hover:bg-surface-container text-secondary hover:text-on-surface font-medium text-xs inline-flex items-center gap-1 transition-colors border border-border-subtle"
                           >
                             <Eye className="w-3.5 h-3.5" />
                             Details
@@ -570,7 +586,7 @@ export function DashboardOrdersTab() {
               type="button"
               disabled={offset === 0}
               onClick={() => setOffset((prev) => Math.max(0, prev - PAGE_SIZE))}
-              className="px-3 py-1.5 rounded-lg border border-border-heavy bg-white text-on-surface hover:bg-surface-container disabled:opacity-40 transition-colors"
+              className="min-h-11 px-3 py-1.5 rounded-lg border border-border-heavy bg-surface-card text-on-surface hover:bg-surface-container disabled:opacity-40 transition-colors"
             >
               Previous
             </button>
@@ -581,7 +597,7 @@ export function DashboardOrdersTab() {
               type="button"
               disabled={offset + PAGE_SIZE >= totalCount}
               onClick={() => setOffset((prev) => prev + PAGE_SIZE)}
-              className="px-3 py-1.5 rounded-lg border border-border-heavy bg-white text-on-surface hover:bg-surface-container disabled:opacity-40 transition-colors"
+              className="min-h-11 px-3 py-1.5 rounded-lg border border-border-heavy bg-surface-card text-on-surface hover:bg-surface-container disabled:opacity-40 transition-colors"
             >
               Next
             </button>
@@ -591,31 +607,43 @@ export function DashboardOrdersTab() {
 
       {/* Order Details & Workflow Trail Modal */}
       {selectedOrder && (
-        <div className="fixed inset-0 bg-black/40 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-2xl max-w-4xl w-full max-h-[92vh] overflow-hidden flex flex-col shadow-xl border border-border-subtle animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed inset-0 bg-black/40 backdrop-blur-xs flex items-center justify-center z-50 p-4 overflow-y-auto" onMouseDown={backdropClose(() => setSelectedOrder(null))}>
+          <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="order-details-title" className="bg-surface-card rounded-2xl max-w-4xl w-full max-h-[92vh] overflow-hidden flex flex-col shadow-xl border border-border-subtle animate-in fade-in zoom-in-95 duration-150 my-auto motion-reduce:animate-none">
             {/* Modal Header */}
             <div className="p-5 border-b border-border-subtle flex items-center justify-between bg-surface-container-lowest">
               <div className="flex items-center gap-3">
                 <MarketplaceLogoBadge marketplace={selectedOrder.marketplace} size="sm" />
-                <h3 className="font-headline font-bold text-lg text-on-surface">
+                <h3 id="order-details-title" className="font-headline font-bold text-lg text-on-surface">
                   Order #{selectedOrder.order_number || selectedOrder.order_id}
                 </h3>
               </div>
               <button
                 type="button"
+                aria-label="Close order details"
                 onClick={() => setSelectedOrder(null)}
-                className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-surface-container text-secondary transition-colors"
+                className="min-h-11 min-w-11 rounded-full flex items-center justify-center hover:bg-surface-container text-secondary transition-colors shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {/* Modal Sub-Tabs */}
-            <div className="px-6 pt-2 border-b border-border-subtle flex gap-4 bg-surface-container-lowest">
+            <div
+              className="px-6 pt-2 border-b border-border-subtle flex gap-4 bg-surface-container-lowest overflow-x-auto"
+              role="tablist"
+              aria-label="Order detail views"
+              onKeyDown={(e) => {
+                if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+                e.preventDefault();
+                const next = modalTab === 'trail' ? 'details' : 'trail';
+                setModalTab(next);
+                document.getElementById(`order-modal-tab-${next}`)?.focus();
+              }}
+            >
               <button
                 type="button"
-                onClick={() => setModalTab('trail')}
-                className={`pb-2.5 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-all cursor-pointer ${
+                id="order-modal-tab-trail" role="tab" aria-selected={modalTab === 'trail'} tabIndex={modalTab === 'trail' ? 0 : -1} onClick={() => setModalTab('trail')}
+                className={`min-h-11 pb-2.5 text-xs font-semibold inline-flex items-center gap-1.5 border-b-2 transition-all cursor-pointer ${
                   modalTab === 'trail'
                     ? 'border-primary text-primary font-bold'
                     : 'border-transparent text-secondary hover:text-on-surface'
@@ -626,8 +654,8 @@ export function DashboardOrdersTab() {
               </button>
               <button
                 type="button"
-                onClick={() => setModalTab('details')}
-                className={`pb-2.5 text-xs font-semibold flex items-center gap-1.5 border-b-2 transition-all cursor-pointer ${
+                id="order-modal-tab-details" role="tab" aria-selected={modalTab === 'details'} tabIndex={modalTab === 'details' ? 0 : -1} onClick={() => setModalTab('details')}
+                className={`min-h-11 pb-2.5 text-xs font-semibold inline-flex items-center gap-1.5 border-b-2 transition-all cursor-pointer ${
                   modalTab === 'details'
                     ? 'border-primary text-primary font-bold'
                     : 'border-transparent text-secondary hover:text-on-surface'
@@ -754,18 +782,24 @@ function OrderTabButton({
   count,
   active,
   onClick,
+  id,
+  tabIndex,
 }: {
   label: string;
   icon: React.ReactNode;
   count?: number;
   active: boolean;
   onClick: () => void;
+  id?: string;
+  tabIndex?: number;
 }) {
   return (
     <button
       type="button"
+      id={id}
       role="tab"
       aria-selected={active}
+      tabIndex={tabIndex}
       onClick={onClick}
       className={`px-4 py-2.5 rounded-t-xl text-xs font-semibold flex items-center gap-2 border-b-2 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
         active

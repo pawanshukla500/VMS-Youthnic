@@ -45,7 +45,7 @@ export default function Sidebar() {
   };
 
   const getNavClass = ({ isActive }: { isActive: boolean }) => {
-    return `flex items-center justify-center md:justify-start gap-3 px-3 md:px-4 py-3 rounded-lg transition-colors ${
+    return `flex items-center justify-center md:justify-start gap-3 px-3 md:px-4 py-3 min-h-11 rounded-lg transition-colors ${
       isActive
         ? 'bg-primary-container text-on-primary-container font-bold border-l-4 border-primary'
         : 'text-secondary-fixed-dim hover:text-white hover:bg-on-secondary-fixed-variant'
@@ -53,7 +53,7 @@ export default function Sidebar() {
   };
 
   return (
-    <nav className="fixed left-0 top-0 h-full w-[72px] md:w-[240px] bg-nav-bg border-r border-on-secondary-fixed-variant flex flex-col z-50 py-4 md:py-6">
+    <nav aria-label="Primary" className="fixed left-0 top-0 h-full w-[72px] md:w-[240px] bg-nav-bg border-r border-on-secondary-fixed-variant flex flex-col z-50 py-4 md:py-6">
       <div className="px-4 md:px-gutter mb-6 md:mb-8 flex items-center justify-center md:justify-start gap-4">
         <div className="w-10 h-10 bg-primary-fixed rounded flex items-center justify-center shrink-0 overflow-hidden">
           <img src={logo} alt="PVMS Logo" className="w-full h-full object-contain p-1" />
@@ -65,64 +65,64 @@ export default function Sidebar() {
       </div>
       <div className="flex-1 overflow-y-auto px-3 md:px-4 space-y-2">
         {!isRestrictedRole && (
-          <NavLink to="/" end className={getNavClass}>
+          <NavLink to="/" end aria-label="Dashboard" className={getNavClass}>
             <LayoutDashboard {...ICON_PROPS} />
             <span className="hidden md:inline font-body text-body">Dashboard</span>
           </NavLink>
         )}
-        <NavLink to="/packing" className={getNavClass}>
+        <NavLink to="/packing" aria-label="Packing Stations" className={getNavClass}>
           <Package {...ICON_PROPS} />
           <span className="hidden md:inline font-body text-body">Packing Stations</span>
         </NavLink>
         {!isRestrictedRole && (
-          <NavLink to="/videos" className={getNavClass}>
+          <NavLink to="/videos" aria-label="Video Library" className={getNavClass}>
             <Video {...ICON_PROPS} />
             <span className="hidden md:inline font-body text-body">Video Library</span>
           </NavLink>
         )}
-        <NavLink to="/upload-queue" className={getNavClass}>
+        <NavLink to="/upload-queue" aria-label="Upload Queue" className={getNavClass}>
           <UploadCloud {...ICON_PROPS} />
           <span className="hidden md:inline font-body text-body">Upload Queue</span>
         </NavLink>
         {!isRestrictedRole && (
           <>
-            <NavLink to="/order-imports" className={getNavClass}>
+            <NavLink to="/order-imports" aria-label="Order Imports" className={getNavClass}>
               <Receipt {...ICON_PROPS} />
               <span className="hidden md:inline font-body text-body">Order Imports</span>
             </NavLink>
-            <NavLink to="/synced-orders" className={getNavClass}>
+            <NavLink to="/synced-orders" aria-label="Synced Orders" className={getNavClass}>
               <PackageSearch {...ICON_PROPS} />
               <span className="hidden md:inline font-body text-body">Synced Orders</span>
             </NavLink>
             {isAdminRole(role) && (
-              <NavLink to="/ajio-wfr" className={getNavClass}>
+              <NavLink to="/ajio-wfr" aria-label="Ajio WFR" className={getNavClass}>
                 <Inbox {...ICON_PROPS} />
                 <span className="hidden md:inline font-body text-body">Ajio WFR</span>
               </NavLink>
             )}
-            <NavLink to="/scan-history" className={getNavClass}>
+            <NavLink to="/scan-history" aria-label="Scan History" className={getNavClass}>
               <ScanLine {...ICON_PROPS} />
               <span className="hidden md:inline font-body text-body">Scan History</span>
             </NavLink>
             {showUsers && (
-              <NavLink to="/users" className={getNavClass}>
+              <NavLink to="/users" aria-label="Users" className={getNavClass}>
                 <Users {...ICON_PROPS} />
                 <span className="hidden md:inline font-body text-body">Users</span>
               </NavLink>
             )}
-            <NavLink to="/stations" className={getNavClass}>
+            <NavLink to="/stations" aria-label="Stations" className={getNavClass}>
               <Store {...ICON_PROPS} />
               <span className="hidden md:inline font-body text-body">Stations</span>
             </NavLink>
-            <NavLink to="/system-health" className={getNavClass}>
+            <NavLink to="/system-health" aria-label="System Health" className={getNavClass}>
               <Activity {...ICON_PROPS} />
               <span className="hidden md:inline font-body text-body">System Health</span>
             </NavLink>
-            <NavLink to="/reports" className={getNavClass}>
+            <NavLink to="/reports" aria-label="Reports" className={getNavClass}>
               <BarChart3 {...ICON_PROPS} />
               <span className="hidden md:inline font-body text-body">Reports</span>
             </NavLink>
-            <NavLink to="/settings" className={getNavClass}>
+            <NavLink to="/settings" aria-label="Settings" className={getNavClass}>
               <SettingsIcon {...ICON_PROPS} />
               <span className="hidden md:inline font-body text-body">Settings</span>
             </NavLink>
@@ -132,21 +132,22 @@ export default function Sidebar() {
       <div className="px-3 md:px-4 mt-auto pt-4 border-t border-on-secondary-fixed-variant space-y-2">
         {authLimited && (
           <button
+            aria-label="Retry loading permissions"
             onClick={() => { void refreshPermissions(); }}
             title="Signed in, but permissions failed to load (backend unreachable?) — retry"
-            className="flex items-center justify-center md:justify-start gap-3 px-3 md:px-4 py-3 rounded-lg text-warning hover:bg-on-secondary-fixed-variant transition-colors w-full text-left"
+            className="flex items-center justify-center md:justify-start gap-3 px-3 md:px-4 py-3 min-h-11 rounded-lg text-warning hover:bg-on-secondary-fixed-variant transition-colors w-full text-left"
           >
             <AlertCircle {...ICON_PROPS} />
             <span className="hidden md:inline font-body text-body">Limited — retry</span>
           </button>
         )}
         {!isRestrictedRole && (
-          <NavLink to="/support" className={getNavClass}>
+          <NavLink to="/support" aria-label="Support" className={getNavClass}>
             <LifeBuoy {...ICON_PROPS} />
             <span className="hidden md:inline font-body text-body">Support</span>
           </NavLink>
         )}
-        <button onClick={handleLogout} className="flex items-center justify-center md:justify-start gap-3 px-3 md:px-4 py-3 rounded-lg text-secondary-fixed-dim hover:text-white hover:bg-on-secondary-fixed-variant transition-colors w-full text-left">
+        <button aria-label="Sign Out" onClick={handleLogout} className="flex items-center justify-center md:justify-start gap-3 px-3 md:px-4 py-3 min-h-11 rounded-lg text-secondary-fixed-dim hover:text-white hover:bg-on-secondary-fixed-variant transition-colors w-full text-left">
           <LogOut {...ICON_PROPS} />
           <span className="hidden md:inline font-body text-body">Sign Out</span>
         </button>

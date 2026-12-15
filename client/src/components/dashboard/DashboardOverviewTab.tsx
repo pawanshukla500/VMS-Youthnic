@@ -82,7 +82,7 @@ export function DashboardOverviewTab({
   return (
     <div className="space-y-6">
       {/* Hero Stat Row */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <HeroStat
           icon={<Camera className="w-5 h-5" />}
           label="Recordings today"
@@ -225,6 +225,8 @@ export function DashboardOverviewTab({
                     dataKey="station_code"
                     axisLine={false}
                     tickLine={false}
+                    interval="preserveStartEnd"
+                    minTickGap={24}
                     tick={{ fill: '#737685', fontSize: 12 }}
                   />
                   <YAxis axisLine={false} tickLine={false} tick={{ fill: '#737685', fontSize: 12 }} />

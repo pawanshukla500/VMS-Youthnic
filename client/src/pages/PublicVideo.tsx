@@ -92,6 +92,13 @@ export default function PublicVideo() {
                 <>
                   <p className="font-headline-2 text-headline-2">Video unavailable</p>
                   <p className="font-body-sm text-body-sm text-white/80 max-w-md">{error}</p>
+                  <button
+                    type="button"
+                    onClick={() => void load()}
+                    className="min-h-11 inline-flex items-center px-4 py-2.5 rounded-lg bg-white text-black font-semibold hover:bg-white/90"
+                  >
+                    Reload
+                  </button>
                 </>
               )}
             </div>
@@ -113,14 +120,14 @@ export default function PublicVideo() {
                 href={data.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-4 py-2 rounded-lg bg-primary text-on-primary font-medium hover:bg-primary/90"
+                className="min-h-11 inline-flex items-center px-4 py-2.5 rounded-lg bg-primary text-on-primary font-medium hover:bg-primary/90"
               >
                 Open video file
               </a>
               <button
                 type="button"
                 onClick={() => void load()}
-                className="px-4 py-2 rounded-lg border border-border-heavy bg-surface-card text-on-surface font-medium hover:bg-surface-container"
+                className="min-h-11 inline-flex items-center px-4 py-2.5 rounded-lg border border-border-heavy bg-surface-card text-on-surface font-medium hover:bg-surface-container"
               >
                 Reload
               </button>

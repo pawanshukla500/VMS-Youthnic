@@ -13,7 +13,7 @@ const fetcher = async (url: string) => {
 };
 
 export default function ScanHistory() {
-  const { data, error, isLoading } = useSWR(`${API_URL}/api/admin/scan-history`, fetcher, {
+  const { data, error, isLoading, mutate } = useSWR(`${API_URL}/api/admin/scan-history`, fetcher, {
     refreshInterval: 10000
   });
   const scans = data?.scans || [];
@@ -32,9 +32,10 @@ export default function ScanHistory() {
       <main className="flex-1 overflow-auto p-gutter">
         {isLoading && <div className="p-8 text-secondary">Loading scan history...</div>}
         {error && (
-          <div className="flex items-center gap-2 p-4 bg-critical/10 text-critical border border-critical/20 rounded-lg">
+          <div className="flex flex-wrap items-center gap-2 p-4 bg-critical/10 text-critical border border-critical/20 rounded-lg">
             <span className="material-symbols-outlined">error</span>
             <span>{error.message}</span>
+            <button type="button" onClick={() => void mutate()} className="ml-auto min-h-11 px-3 rounded-lg border border-critical/30 font-semibold text-sm shrink-0">Retry</button>
           </div>
         )}
         {!isLoading && !error && (

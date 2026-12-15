@@ -12,7 +12,7 @@ import { useAuth } from '../context/AuthContext';
 import { filterOwnedUploadRecords, filterUnscopedUserUploadRecords, getScopedUploadRecords, getUploadIdentityScopeKey, isUploadScopeCurrent } from '../utils/uploadOwnership';
 import { isAdminRole } from '../utils/roles';
 import AdminUploadQueuePanel from '../components/AdminUploadQueuePanel';
-import { PageHeader, Card, StatusBadge, EmptyState } from '../components/ui';
+import { ConfirmDialog, PageHeader, Card, StatusBadge, EmptyState } from '../components/ui';
 import toast from 'react-hot-toast';
 
 function formatBytes(bytes: number) {
@@ -57,6 +57,9 @@ export default function UploadQueue() {
   const [search, setSearch] = useState('');
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const [kicking, setKicking] = useState(false);
+  const [queueLoadError, setQueueLoadError] = useState('');
+  const refreshTableRef = useRef<(() => void) | null>(null);
+  const [showRetryConfirm, setShowRetryConfirm] = useState(false);
   const workerRef = useRef<Worker | null>(null);
   const setQueueRowsForIdentity = (
     localRows: Recording[],
@@ -89,6 +92,9 @@ export default function UploadQueue() {
       void getAllRecordings().then((recs) => {
         if (cancelled || !isUploadScopeCurrent(identityScopeRef.current, scopeKey)) return;
         setQueueRowsForIdentity(recs as Recording[], currentUser.uid, identity);
+      }).catch((err) => {
+        if (cancelled || !isUploadScopeCurrent(identityScopeRef.current, scopeKey)) return;
+        setQueueLoadError(err instanceof Error ? err.message : 'Could not read the local upload queue on this device.');
       });
     };
     const onWorkerMessage = (e: MessageEvent) => {
@@ -97,6 +103,7 @@ export default function UploadQueue() {
     };
     const worker = acquireUploadWorker(onWorkerMessage);
     workerRef.current = worker;
+    refreshTableRef.current = refreshTable;
     refreshTable();
     return () => {
       cancelled = true;
@@ -252,7 +259,6 @@ export default function UploadQueue() {
   };
 
   const handleRetryAll = async () => {
-    if (!window.confirm('Re-queue every failed upload? The local video files will be kept and retried.')) return;
     if (!currentUser) return;
     const requestedScopeKey = identityScopeKey;
     const userId = currentUser.uid;
@@ -275,7 +281,7 @@ export default function UploadQueue() {
       setQueueRowsForIdentity(localRows, userId, requestedIdentity);
       await kickWorkerNow().catch(() => undefined);
     }
-    window.alert(`${failed} failed uploads re-queued, ${revived} high-retry uploads reset. Oldest uploads go first — keep VMS open on this PC.`);
+    toast.success(`${failed} failed uploads re-queued, ${revived} high-retry uploads reset. Oldest uploads go first — keep VMS open on this PC.`);
   };
 
   const handleRevive = async (id: string) => {
@@ -316,7 +322,7 @@ export default function UploadQueue() {
             {unscopedRecordings.length} older local recording{unscopedRecordings.length !== 1 ? 's' : ''} lack a saved organization.
             They are held from upload and admin reporting to prevent cross-organization transfer; their video bytes remain on this device.
             Ask an administrator to review the listed recordings on this original device before resolving them.
-            <div className="mt-2 text-sm font-mono">
+            <div className="mt-2 text-sm font-technical">
               {unscopedRecordings.slice(0, 5).map((record) => record.trackingId).join(', ')}
               {unscopedRecordings.length > 5 ? `, and ${unscopedRecordings.length - 5} more` : ''}
             </div>
@@ -337,6 +343,14 @@ export default function UploadQueue() {
           </div>
         )}
 
+        {queueLoadError && (
+          <div role="alert" className="p-4 bg-critical/10 border border-critical/20 text-critical rounded-lg flex flex-wrap items-center gap-2">
+            <span className="material-symbols-outlined text-sm">error</span>
+            <span>{queueLoadError}</span>
+            <button type="button" onClick={() => { setQueueLoadError(''); refreshTableRef.current?.(); }} className="ml-auto min-h-11 px-3 rounded-lg border border-critical/30 font-semibold text-sm shrink-0">Retry</button>
+          </div>
+        )}
+
         {/* Stats header + marketplace breakdown */}
         <Card>
           <div className="flex flex-wrap items-center gap-3 justify-between">
@@ -348,12 +362,13 @@ export default function UploadQueue() {
                   className="px-3 py-1.5 rounded-full bg-surface-container-low text-on-surface-variant hover:bg-surface-container font-label uppercase tracking-wider"
                   title={`Filter to ${m}`}
                 >
-                  {m} <span className="font-mono ml-1 text-secondary">{marketplaceCounts[m]}</span>
+                  {m} <span className="font-technical ml-1 text-secondary">{marketplaceCounts[m]}</span>
                 </button>
               ))}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <input
+                aria-label="Search uploads"
                 type="search"
                 placeholder="Search tracking / order / marketplace"
                 value={search}
@@ -372,7 +387,7 @@ export default function UploadQueue() {
               )}
               {stats.failed > 0 && (
                 <button
-                  onClick={handleRetryAll}
+                  onClick={() => setShowRetryConfirm(true)}
                   className="px-3 py-1.5 rounded-lg bg-primary text-white font-label uppercase tracking-wider hover:bg-primary-container"
                 >
                   Retry all
@@ -382,19 +397,22 @@ export default function UploadQueue() {
           </div>
 
           {/* Filter tabs */}
-          <div className="mt-3 flex items-center gap-1 border-b border-border-subtle">
+          <div className="mt-3 flex items-center gap-1 border-b border-border-subtle overflow-x-auto" role="tablist" aria-label="Upload status filter">
             {(['all', 'active', 'failed', 'completed'] as const).map((f) => (
               <button
                 key={f}
+                type="button"
+                role="tab"
+                aria-selected={filter === f}
                 onClick={() => setFilter(f)}
-                className={`px-3 py-2 font-label uppercase tracking-wider text-label ${
+                className={`min-h-11 px-3 py-2 font-label uppercase tracking-wider text-label whitespace-nowrap ${
                   filter === f
                     ? 'border-b-2 border-primary text-primary'
                     : 'text-secondary hover:text-on-surface'
                 }`}
               >
                 {f}{' '}
-                <span className="font-mono text-secondary ml-1">
+                <span className="font-technical text-secondary ml-1">
                   {f === 'all' ? stats.total : f === 'active' ? stats.pending + stats.uploading : f === 'failed' ? stats.failed : stats.completed}
                 </span>
               </button>
@@ -412,7 +430,8 @@ export default function UploadQueue() {
           />
         ) : (
           <Card>
-            <table className="w-full text-body">
+            <div className="overflow-x-auto">
+            <table className="w-full text-body min-w-[760px]">
               <thead>
                 <tr className="text-left font-label uppercase tracking-wider text-label text-secondary border-b border-border-subtle">
                   <th className="py-2 pr-4">Tracking</th>
@@ -431,7 +450,7 @@ export default function UploadQueue() {
                   const isBusy = busyIds.has(r.id);
                   return (
                     <tr key={r.id} className="border-b border-border-subtle last:border-0 align-middle">
-                      <td className="py-3 pr-4 font-mono text-technical">
+                      <td className="py-3 pr-4 font-technical text-technical">
                         <div className="font-medium">{r.trackingId}</div>
                         {r.orderId && (
                           <div className="text-secondary text-xs">order: {r.orderId}</div>
@@ -453,17 +472,17 @@ export default function UploadQueue() {
                           <span className="text-success">100%</span>
                         ) : (
                           <div className="flex items-center gap-2 min-w-[8rem]">
-                            <div className="flex-1 h-1.5 bg-surface-container-low rounded">
+                            <div className="flex-1 h-1.5 bg-surface-container-low rounded" role="progressbar" aria-label={`Upload progress for ${r.trackingId}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(r.uploadProgress || 0)}>
                               <div className="h-full bg-primary rounded" style={{ width: `${r.uploadProgress}%` }} />
                             </div>
-                            <span className="font-mono text-xs text-secondary w-9 text-right">{Math.round(r.uploadProgress)}%</span>
+                            <span className="font-technical text-xs text-secondary w-9 text-right">{Math.round(r.uploadProgress)}%</span>
                           </div>
                         )}
                       </td>
-                      <td className="py-3 pr-4 font-mono text-secondary">
+                      <td className="py-3 pr-4 font-technical text-secondary">
                         {r.retryCount}{needsAttention ? ' (attention)' : ''}
                       </td>
-                      <td className="py-3 pr-4 font-mono text-secondary">
+                      <td className="py-3 pr-4 font-technical text-secondary">
                         {formatBytes(r.blob?.size || 0)}
                       </td>
                       <td className="py-3 pr-4 text-secondary text-xs">
@@ -475,7 +494,7 @@ export default function UploadQueue() {
                             <button
                               onClick={() => needsAttention ? handleRevive(r.id) : handleRetry(r.id)}
                               disabled={isBusy}
-                              className="px-2 py-1 text-label uppercase tracking-wider rounded bg-primary text-white hover:bg-primary-container disabled:opacity-50"
+                              className="min-h-11 px-3 py-1.5 text-label uppercase tracking-wider rounded bg-primary text-white hover:bg-primary-container disabled:opacity-50"
                               title={needsAttention ? 'Reset retry count and try again; the local video is preserved' : 'Retry this upload now'}
                             >
                               {needsAttention ? 'Reset & retry' : 'Retry'}
@@ -488,9 +507,18 @@ export default function UploadQueue() {
                 })}
               </tbody>
             </table>
+            </div>
           </Card>
         )}
       </main>
+      <ConfirmDialog
+        open={showRetryConfirm}
+        title="Re-queue every failed upload?"
+        message="The local video files will be kept and retried, oldest first."
+        confirmLabel="Re-queue failed uploads"
+        onConfirm={() => { setShowRetryConfirm(false); void handleRetryAll(); }}
+        onCancel={() => setShowRetryConfirm(false)}
+      />
     </div>
   );
 }

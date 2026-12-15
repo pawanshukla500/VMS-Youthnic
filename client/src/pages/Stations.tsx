@@ -3,7 +3,7 @@ import useSWR, { mutate } from 'swr';
 import { authFetch } from '../utils/authFetch';
 import { getApiBaseUrl } from '../utils/apiBase';
 import toast from 'react-hot-toast';
-import { PageHeader, Card, CardHeader, StatusBadge, EmptyState } from '../components/ui';
+import { backdropClose, ConfirmDialog, PageHeader, Card, CardHeader, StatusBadge, EmptyState, useDialogBehavior } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { isAdminRole, isManagerOrAdminRole } from '../utils/roles';
 
@@ -29,6 +29,8 @@ export default function Stations() {
   const [newCode, setNewCode] = useState('');
   const [newName, setNewName] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const panelRef = useDialogBehavior(isCreating, () => setIsCreating(false));
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; code: string } | null>(null);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -53,7 +55,6 @@ export default function Stations() {
   };
 
   const handleDelete = async (id: string, code: string) => {
-    if (!window.confirm(`Are you sure you want to soft delete station ${code}?`)) return;
     try {
       const res = await authFetch(`${API_URL}/api/admin/stations/${id}`, { method: 'DELETE' });
       if (!res.ok) throw new Error('Failed to delete station');
@@ -89,9 +90,10 @@ export default function Stations() {
         )}
         {error && (
           <Card className="p-4 border-critical/20 bg-critical/10 text-critical font-body-sm text-body-sm">
-            <span className="flex items-center gap-2">
+            <span className="flex flex-wrap items-center gap-2">
               <span className="material-symbols-outlined text-sm">error</span>
-              {error.message}
+              <span>{error.message}</span>
+              <button type="button" onClick={() => mutate(`${API_URL}/api/admin/stations`)} className="ml-auto min-h-11 px-3 rounded-lg border border-critical/30 font-semibold text-sm shrink-0">Retry</button>
             </span>
           </Card>
         )}
@@ -137,9 +139,9 @@ export default function Stations() {
                       <td className="p-4 text-right">
                         {isAdminUI && station.active && (
                           <button
-                            onClick={() => handleDelete(station.id, station.code)}
-                            className="text-secondary hover:text-critical hover:bg-critical/10 p-2 rounded-lg transition-colors"
-                            title="Delete Station"
+                            onClick={() => setPendingDelete({ id: station.id, code: station.code })}
+                            className="min-h-11 min-w-11 inline-flex items-center justify-center text-secondary hover:text-critical hover:bg-critical/10 p-2 rounded-lg transition-colors"
+                            title="Delete Station" aria-label={`Delete station ${station.code}`}
                           >
                             <span className="material-symbols-outlined text-sm">delete</span>
                           </button>
@@ -172,22 +174,23 @@ export default function Stations() {
         )}
 
         {isCreating && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Create station" onMouseDown={backdropClose(() => setIsCreating(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
             <Card className="w-full max-w-md">
               <CardHeader
                 icon="add"
                 title="Create Station"
                 description="Add a new packing station"
                 action={
-                  <button onClick={() => setIsCreating(false)} className="p-2 rounded-lg text-secondary hover:text-on-surface hover:bg-surface-container transition-colors" title="Close">
+                  <button onClick={() => setIsCreating(false)} className="min-h-11 min-w-11 inline-flex items-center justify-center p-2 rounded-lg text-secondary hover:text-on-surface hover:bg-surface-container transition-colors" title="Close" aria-label="Close">
                     <span className="material-symbols-outlined">close</span>
                   </button>
                 }
               />
               <form onSubmit={handleCreate} className="p-5 flex flex-col gap-4">
                 <div>
-                  <label className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Station Code (ID)</label>
+                  <label htmlFor="station-code" className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Station Code (ID)</label>
                   <input
+                    id="station-code"
                     type="text"
                     required
                     placeholder="e.g. PACK-01"
@@ -197,8 +200,9 @@ export default function Stations() {
                   />
                 </div>
                 <div>
-                  <label className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Station Name (Optional)</label>
+                  <label htmlFor="station-name" className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Station Name (Optional)</label>
                   <input
+                    id="station-name"
                     type="text"
                     placeholder="e.g. Main Line 1"
                     value={newName}
@@ -226,6 +230,15 @@ export default function Stations() {
             </Card>
           </div>
         )}
+        <ConfirmDialog
+          open={pendingDelete !== null}
+          destructive
+          title="Delete this station?"
+          message={pendingDelete ? `Soft-delete station ${pendingDelete.code}? Packing on it will stop.` : ''}
+          confirmLabel="Delete station"
+          onConfirm={() => { const target = pendingDelete; setPendingDelete(null); if (target) void handleDelete(target.id, target.code); }}
+          onCancel={() => setPendingDelete(null)}
+        />
       </main>
     </div>
   );

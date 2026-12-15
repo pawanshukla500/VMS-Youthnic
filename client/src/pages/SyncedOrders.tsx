@@ -3,7 +3,7 @@ import useSWR from 'swr';
 import toast from 'react-hot-toast';
 import { authFetch } from '../utils/authFetch';
 import { getApiBaseUrl } from '../utils/apiBase';
-import { PageHeader, Card, CardHeader, EmptyState, SafeImage } from '../components/ui';
+import { backdropClose, ConfirmDialog, PageHeader, Card, CardHeader, EmptyState, SafeImage, useDialogBehavior } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import { isAdminRole } from '../utils/roles';
 import { CarrierBadge, MarketplaceLogoBadge } from '../components/LogisticsBadges';
@@ -34,7 +34,7 @@ const BUTTON = 'px-4 py-2 rounded-lg font-medium flex items-center gap-2 disable
 function MarketplaceBadge({ marketplace, isMeesho }: { marketplace: string | null; isMeesho: boolean }) {
   return (
     <span className={`inline-flex items-center px-2 py-1 rounded text-xs font-medium border ${isMeesho
-      ? 'bg-amber-500/15 text-amber-600 border-amber-500/30'
+      ? 'bg-warning/10 text-warning border-warning/20'
       : marketplace ? 'bg-primary/10 text-primary border-primary/20' : 'bg-surface-variant text-on-surface-variant border-outline-variant'}`}
     >
       {marketplace || 'Unassigned'}
@@ -150,6 +150,7 @@ export default function SyncedOrders() {
                   onChange={(event) => { setSearch(event.target.value); setOffset(0); }}
                   className={`${INPUT} sm:min-w-[260px]`}
                   placeholder="Search AWB, order ID or SKU"
+                  aria-label="Search AWB, order ID or SKU"
                 />
                 <label className="flex items-center gap-2 text-body-sm text-on-surface whitespace-nowrap px-2">
                   <input type="checkbox" checked={manualOnly} onChange={(event) => { setManualOnly(event.target.checked); setOffset(0); }} />
@@ -174,7 +175,7 @@ export default function SyncedOrders() {
                 className={`px-3 py-1.5 rounded-full text-body-sm border flex items-center gap-1.5 ${marketplace === item.marketplace
                   ? 'bg-primary text-on-primary border-primary'
                   : item.isMeesho
-                    ? 'bg-amber-500/10 text-amber-700 border-amber-500/30 hover:bg-amber-500/20'
+                    ? 'bg-warning/10 text-warning border-warning/20 hover:bg-warning/15'
                     : 'bg-surface-bg text-on-surface border-border-heavy hover:bg-surface-container'}`}
               >
                 {item.isMeesho && <span className="material-symbols-outlined text-[16px]">local_mall</span>}
@@ -191,9 +192,10 @@ export default function SyncedOrders() {
             </div>
           )}
           {error && (
-            <div className="m-5 p-4 rounded-lg bg-critical/10 text-critical border border-critical/20 flex items-center gap-2">
+            <div className="m-5 p-4 rounded-lg bg-critical/10 text-critical border border-critical/20 flex flex-wrap items-center gap-2">
               <span className="material-symbols-outlined text-sm">error</span>
               {error.message}
+              <button type="button" onClick={() => void mutate()} className="ml-auto min-h-11 px-3 rounded-lg border border-critical/30 font-semibold text-sm shrink-0">Retry</button>
             </div>
           )}
           {!isLoading && !error && (
@@ -605,10 +607,6 @@ function OrderEditor({
 
   const revert = async () => {
     if (!existing) return;
-    const message = existing.source === 'manual'
-      ? 'Delete this hand-entered order?'
-      : 'Throw away the manual changes and use the Forward Scan data again?';
-    if (!window.confirm(message)) return;
     setSaving(true);
     try {
       const res = await authFetch(`${API_URL}/api/synced-orders/revert`, {
@@ -631,17 +629,20 @@ function OrderEditor({
     }
   };
 
+  const panelRef = useDialogBehavior(true, onClose);
+  const [showRevertConfirm, setShowRevertConfirm] = useState(false);
+
   return (
-    <div className="fixed inset-0 z-[60] bg-black/50 flex items-start justify-center overflow-y-auto p-4" role="dialog" aria-modal="true" aria-label="Edit synced order">
-      <form onSubmit={save} className="bg-surface-card rounded-xl border border-border-subtle shadow-xl w-full max-w-3xl my-8">
+    <div className="fixed inset-0 z-[60] bg-black/50 flex items-start justify-center overflow-y-auto p-4" role="dialog" aria-modal="true" aria-labelledby="order-editor-title" onMouseDown={backdropClose(onClose)}>
+      <form ref={panelRef} tabIndex={-1} onSubmit={save} className="bg-surface-card rounded-xl border border-border-subtle shadow-xl w-full max-w-3xl my-8">
         <div className="p-5 border-b border-border-subtle flex items-center justify-between">
           <div>
-            <h3 className="font-headline-2 text-headline-2 text-on-surface">{existing ? 'Edit order' : 'Add order by hand'}</h3>
+            <h3 id="order-editor-title" className="font-headline-2 text-headline-2 text-on-surface">{existing ? 'Edit order' : 'Add order by hand'}</h3>
             <p className="font-body-sm text-body-sm text-secondary">
               Saved changes are marked manual — the Forward Scan copy will not overwrite them. Like every synced order, they are kept for 3 days after the last change.
             </p>
           </div>
-          <button type="button" onClick={onClose} className="text-secondary hover:text-on-surface" aria-label="Close">
+          <button type="button" onClick={onClose} className="min-h-11 min-w-11 inline-flex items-center justify-center text-secondary hover:text-on-surface rounded-lg shrink-0" aria-label="Close">
             <span className="material-symbols-outlined">close</span>
           </button>
         </div>
@@ -706,8 +707,8 @@ function OrderEditor({
                     className="w-14 h-14 rounded object-cover border border-border-subtle text-xl"
                   />
                   <div className="grid grid-cols-1 md:grid-cols-[1.2fr_1.4fr_80px] gap-2">
-                    <input value={item.sku} onChange={(e) => setItem(index, { sku: e.target.value })} className={`${INPUT} font-technical`} placeholder="SKU" />
-                    <input value={item.title} onChange={(e) => setItem(index, { title: e.target.value })} className={INPUT} placeholder="Title (optional)" />
+                    <input value={item.sku} onChange={(e) => setItem(index, { sku: e.target.value })} className={`${INPUT} font-technical`} placeholder="SKU" aria-label={`SKU line ${index + 1} code`} />
+                    <input value={item.title} onChange={(e) => setItem(index, { title: e.target.value })} className={INPUT} placeholder="Title (optional)" aria-label={`SKU line ${index + 1} title`} />
                     <input value={item.quantity} onChange={(e) => setItem(index, { quantity: e.target.value })} className={INPUT} inputMode="numeric" placeholder="Qty" aria-label="Quantity" />
                     <div className="md:col-span-3 flex gap-2">
                       <input
@@ -715,12 +716,12 @@ function OrderEditor({
                         onChange={(e) => setItem(index, { imageUrl: e.target.value })}
                         className={`${INPUT} ${badLink ? 'border-critical focus:border-critical' : ''}`}
                         placeholder="Photo link https://… (optional)"
-                        aria-invalid={badLink}
+                        aria-invalid={badLink} aria-label={`SKU line ${index + 1} photo link`}
                       />
                       <button
                         type="button"
                         onClick={() => setDraft((prev) => ({ ...prev, items: prev.items.length > 1 ? prev.items.filter((_, i) => i !== index) : [{ ...EMPTY_ITEM }] }))}
-                        className="text-secondary hover:text-critical px-2"
+                        className="min-h-11 min-w-11 inline-flex items-center justify-center text-secondary hover:text-critical px-2 shrink-0"
                         aria-label="Remove SKU line"
                       >
                         <span className="material-symbols-outlined">delete</span>
@@ -748,7 +749,7 @@ function OrderEditor({
         <div className="p-5 border-t border-border-subtle flex flex-wrap items-center justify-between gap-2 mt-4">
           <div>
             {existing?.isManual && (
-              <button type="button" onClick={revert} disabled={saving} className={`${BUTTON} border border-critical/30 text-critical hover:bg-critical/10`}>
+              <button type="button" onClick={() => setShowRevertConfirm(true)} disabled={saving} className={`${BUTTON} border border-critical/30 text-critical hover:bg-critical/10`}>
                 <span className="material-symbols-outlined text-sm">undo</span>
                 {existing.source === 'manual' ? 'Delete manual order' : 'Use Forward Scan data again'}
               </button>
@@ -762,6 +763,15 @@ function OrderEditor({
           </div>
         </div>
       </form>
+      <ConfirmDialog
+        open={showRevertConfirm}
+        destructive
+        title={existing?.source === 'manual' ? 'Delete this hand-entered order?' : 'Discard manual changes?'}
+        message={existing?.source === 'manual' ? 'This order was entered by hand. Deleting removes it from Synced Orders.' : 'Manual changes will be thrown away and the Forward Scan data will show again.'}
+        confirmLabel={existing?.source === 'manual' ? 'Delete order' : 'Use Forward Scan data'}
+        onConfirm={() => { setShowRevertConfirm(false); void revert(); }}
+        onCancel={() => setShowRevertConfirm(false)}
+      />
     </div>
   );
 }
@@ -774,11 +784,12 @@ function SkuImagesCard({ onChanged }: { onChanged: () => void }) {
   const [title, setTitle] = useState('');
   const [saving, setSaving] = useState(false);
   const [showBulkModal, setShowBulkModal] = useState(false);
+  const [pendingRemove, setPendingRemove] = useState<string | null>(null);
 
   const query = new URLSearchParams({ limit: '30' });
   if (search.trim()) query.set('search', search.trim());
   if (manualOnly) query.set('source', 'manual');
-  const { data, error, mutate } = useSWR(`${API_URL}/api/sku-images?${query.toString()}`, fetcher);
+  const { data, error, isLoading, mutate } = useSWR(`${API_URL}/api/sku-images?${query.toString()}`, fetcher);
   const images: any[] = data?.images || [];
 
   const save = async (event: React.FormEvent) => {
@@ -808,7 +819,6 @@ function SkuImagesCard({ onChanged }: { onChanged: () => void }) {
   };
 
   const remove = async (skuValue: string) => {
-    if (!window.confirm(`Remove the manual photo link for ${skuValue}? The Forward Scan photo (if any) shows again.`)) return;
     try {
       const res = await authFetch(`${API_URL}/api/sku-images?sku=${encodeURIComponent(skuValue)}`, { method: 'DELETE' });
       const result = await res.json().catch(() => ({}));
@@ -829,7 +839,8 @@ function SkuImagesCard({ onChanged }: { onChanged: () => void }) {
         description="A manual link always wins over the synced catalogue photo on the packing page."
         action={
           <div className="flex flex-col sm:flex-row items-center gap-2 w-full lg:w-auto">
-            <input value={search} onChange={(e) => setSearch(e.target.value)} className={`${INPUT} sm:min-w-[220px]`} placeholder="Search SKU or title" />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} className={`${INPUT} sm:min-w-[220px]`} placeholder="Search SKU or title"
+            aria-label="Search SKU photo links" />
             <label className="flex items-center gap-2 text-body-sm text-on-surface whitespace-nowrap px-2">
               <input type="checkbox" checked={manualOnly} onChange={(e) => setManualOnly(e.target.checked)} />
               Manual only
@@ -846,15 +857,15 @@ function SkuImagesCard({ onChanged }: { onChanged: () => void }) {
         }
       />
       <form onSubmit={save} className="p-5 grid grid-cols-1 md:grid-cols-[1fr_2fr_1fr_auto] gap-2 border-b border-border-subtle">
-        <input value={sku} onChange={(e) => setSku(e.target.value)} className={`${INPUT} font-technical`} placeholder="SKU" />
-        <input value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} className={INPUT} placeholder="Photo link https://…" />
-        <input value={title} onChange={(e) => setTitle(e.target.value)} className={INPUT} placeholder="Title (optional)" />
+        <input value={sku} onChange={(e) => setSku(e.target.value)} className={`${INPUT} font-technical`} placeholder="SKU" aria-label="SKU code" />
+        <input value={imageUrl} onChange={(e) => setImageUrl(e.target.value)} className={INPUT} placeholder="Photo link https://…" aria-label="Photo link URL" />
+        <input value={title} onChange={(e) => setTitle(e.target.value)} className={INPUT} placeholder="Title (optional)" aria-label="Title (optional)" />
         <button type="submit" disabled={saving} className={`${BUTTON} bg-primary text-on-primary hover:bg-primary/90 justify-center`}>
           <span className="material-symbols-outlined text-sm">save</span>
           Save link
         </button>
       </form>
-      {error && <div className="m-5 p-4 rounded-lg bg-critical/10 text-critical border border-critical/20">{error.message}</div>}
+      {error && <div className="m-5 p-4 rounded-lg bg-critical/10 text-critical border border-critical/20 flex flex-wrap items-center gap-2"><span>{error.message}</span><button type="button" onClick={() => void mutate()} className="ml-auto min-h-11 px-3 rounded-lg border border-critical/30 font-semibold text-sm shrink-0">Retry</button></div>}
       <div className="p-5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
         {images.map((image) => (
           <div key={`${image.sku_key}-${image.source}`} className="flex items-center gap-3 rounded-lg border border-border-subtle p-2">
@@ -867,13 +878,14 @@ function SkuImagesCard({ onChanged }: { onChanged: () => void }) {
               </span>
             </div>
             {image.source === 'manual' && (
-              <button type="button" onClick={() => remove(image.sku)} className="text-secondary hover:text-critical" aria-label={`Remove manual photo link for ${image.sku}`}>
+              <button type="button" onClick={() => setPendingRemove(image.sku)} className="min-h-11 min-w-11 inline-flex items-center justify-center text-secondary hover:text-critical shrink-0" aria-label={`Remove manual photo link for ${image.sku}`}>
                 <span className="material-symbols-outlined">delete</span>
               </button>
             )}
           </div>
         ))}
-        {images.length === 0 && !error && (
+        {isLoading && (<p className="p-5 text-body-sm text-secondary" role="status">Loading photo links…</p>)}
+        {!isLoading && images.length === 0 && !error && (
           <p className="text-body-sm text-secondary col-span-full">
             {manualOnly ? 'No manual photo links yet — add one above.' : 'No SKU photos match.'}
           </p>
@@ -888,6 +900,15 @@ function SkuImagesCard({ onChanged }: { onChanged: () => void }) {
           }}
         />
       )}
+      <ConfirmDialog
+        open={pendingRemove !== null}
+        destructive
+        title="Remove manual photo link?"
+        message={pendingRemove ? `Remove the manual photo link for ${pendingRemove}? The Forward Scan photo (if any) shows again.` : ''}
+        confirmLabel="Remove link"
+        onConfirm={() => { const skuValue = pendingRemove; setPendingRemove(null); if (skuValue) void remove(skuValue); }}
+        onCancel={() => setPendingRemove(null)}
+      />
     </Card>
   );
 }

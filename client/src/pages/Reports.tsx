@@ -15,7 +15,7 @@ const fetcher = async (url: string) => {
 };
 
 export default function Reports() {
-  const { data, error, isLoading } = useSWR(`${API_URL}/api/admin/reports`, fetcher);
+  const { data, error, isLoading, mutate } = useSWR(`${API_URL}/api/admin/reports`, fetcher);
 
   const exportCsv = async () => {
     try {
@@ -41,7 +41,7 @@ export default function Reports() {
         title="Reports"
         description="Upload, station, marketplace, and review breakdowns."
         actions={
-          <button onClick={exportCsv} className="bg-primary text-on-primary px-4 py-2 rounded-lg font-medium flex items-center gap-2 hover:bg-primary/90">
+          <button onClick={exportCsv} className="min-h-11 bg-primary text-on-primary px-4 py-2 rounded-lg font-medium inline-flex items-center gap-2 hover:bg-primary/90">
             <span className="material-symbols-outlined text-sm">download</span>
             Export Excel
           </button>
@@ -55,9 +55,10 @@ export default function Reports() {
           </div>
         )}
         {error && (
-          <div className="p-4 rounded-lg bg-critical/10 text-critical border border-critical/20 flex items-center gap-2">
+          <div className="p-4 rounded-lg bg-critical/10 text-critical border border-critical/20 flex flex-wrap items-center gap-2">
             <span className="material-symbols-outlined text-sm">error</span>
-            {error.message}
+            <span>{error.message}</span>
+            <button type="button" onClick={() => void mutate()} className="ml-auto min-h-11 px-3 rounded-lg border border-critical/30 font-semibold text-sm shrink-0">Retry</button>
           </div>
         )}
         {data && (
@@ -83,7 +84,7 @@ function ReportTable({ title, rows, labelKey, valueKey, icon }: { title: string;
         ) : (
           <div className="divide-y divide-border-subtle">
             {rows.map((row, index) => (
-              <div key={index} className="p-4 flex items-center justify-between gap-4 hover:bg-surface-container-low transition-colors">
+              <div key={index} className="p-4 flex items-center justify-between gap-4 hover:bg-surface-container-low transition-colors min-w-0">
                 {labelKey === 'marketplace' ? (
                   <MarketplaceLogoBadge marketplace={String(row[labelKey])} size="sm" />
                 ) : (
