@@ -22,13 +22,9 @@ const fetcher = async (url: string) => {
 function DashboardMetric({ title, value, sub, icon, color = 'text-primary', to }: { title: string; value: React.ReactNode; sub?: string; icon: string; color?: string; to?: string }) {
   const navigate = useNavigate();
   const clickable = Boolean(to);
-  return (
-    <button
-      type="button"
-      disabled={!clickable}
-      onClick={() => { if (to) navigate(to); }}
-      className={`bg-surface-card border border-border-subtle rounded-2xl p-6 shadow-sm transition-shadow group flex items-center justify-between text-left w-full ${clickable ? 'hover:shadow-md cursor-pointer' : 'cursor-default'}`}
-    >
+  const className = `bg-surface-card border border-border-subtle rounded-2xl p-6 shadow-sm transition-shadow group flex items-center justify-between text-left w-full ${clickable ? 'hover:shadow-md cursor-pointer' : 'cursor-default'}`;
+  const content = (
+    <>
       <div>
         <p className="font-metadata text-metadata text-secondary uppercase tracking-wider mb-2">{title}</p>
         <p className={`font-headline-1 text-3xl font-bold ${color}`}>{value}</p>
@@ -37,6 +33,12 @@ function DashboardMetric({ title, value, sub, icon, color = 'text-primary', to }
       <div className={`w-12 h-12 rounded-xl flex items-center justify-center opacity-80 group-hover:opacity-100 transition-opacity bg-surface-container ${color}`}>
         <span className="material-symbols-outlined text-2xl">{icon}</span>
       </div>
+    </>
+  );
+  if (!clickable) return <div className={className}>{content}</div>;
+  return (
+    <button type="button" onClick={() => navigate(to!)} className={className}>
+      {content}
     </button>
   );
 }

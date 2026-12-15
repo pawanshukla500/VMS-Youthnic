@@ -388,7 +388,7 @@ export default function UploadQueue() {
               {stats.failed > 0 && (
                 <button
                   onClick={() => setShowRetryConfirm(true)}
-                  className="px-3 py-1.5 rounded-lg bg-primary text-white font-label uppercase tracking-wider hover:bg-primary-container"
+                  className="px-3 py-1.5 rounded-lg bg-primary text-on-primary font-label uppercase tracking-wider hover:bg-primary-container"
                 >
                   Retry all
                 </button>
@@ -494,7 +494,7 @@ export default function UploadQueue() {
                             <button
                               onClick={() => needsAttention ? handleRevive(r.id) : handleRetry(r.id)}
                               disabled={isBusy}
-                              className="min-h-11 px-3 py-1.5 text-label uppercase tracking-wider rounded bg-primary text-white hover:bg-primary-container disabled:opacity-50"
+                              className="min-h-11 px-3 py-1.5 text-label uppercase tracking-wider rounded bg-primary text-on-primary hover:bg-primary-container disabled:opacity-50"
                               title={needsAttention ? 'Reset retry count and try again; the local video is preserved' : 'Retry this upload now'}
                             >
                               {needsAttention ? 'Reset & retry' : 'Retry'}
