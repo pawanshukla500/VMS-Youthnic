@@ -60,6 +60,34 @@ jobs:
           echo "=== postgres container networks ==="
           docker inspect postgresql-6k6a-postgresql-1 --format '{{json .NetworkSettings.Networks}}' 2>/dev/null || echo "postgres container not found by that name"
           docker inspect postgresql-6k6a-postgresql-1 --format '{{json .HostConfig.PortBindings}}' 2>/dev/null || true
+          echo "=== backend container networks ==="
+          docker inspect app-backend-1 --format '{{json .NetworkSettings.Networks}}' 2>/dev/null || echo "app-backend-1 not found"
+          echo "=== PGSSL_MODE & postgres SSL / pg_hba.conf ==="
+          PGSSL_VAL=$(grep -E '^PGSSL_MODE=' /opt/pvms/app/.env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '\r' | tr '[:upper:]' '[:lower:]' || echo "")
+          case "$PGSSL_VAL" in
+            disable|false|require|true|verify-full) echo "PGSSL_MODE category: $PGSSL_VAL" ;;
+            "") echo "PGSSL_MODE category: empty" ;;
+            *) echo "PGSSL_MODE category: other (len=${#PGSSL_VAL})" ;;
+          esac
+          docker exec postgresql-6k6a-postgresql-1 sh -lc 'psql -U "${POSTGRES_USER:-postgres}" -Atc "SHOW ssl; SHOW hba_file;" 2>&1 || true'
+          docker exec postgresql-6k6a-postgresql-1 sh -lc 'HBA=$(psql -U "${POSTGRES_USER:-postgres}" -Atc "SHOW hba_file;" 2>/dev/null); [ -n "$HBA" ] && grep -Ev "^[[:space:]]*(#|$)" "$HBA" || echo "could not read pg_hba.conf"'
+          echo "=== SSL vs non-SSL probe from shared_infra ==="
+          docker run --rm --network shared_infra --env-file /opt/pvms/app/.env pvms-backend:latest node -e '
+            const { Pool } = require("pg");
+            (async () => {
+              for (const [label, ssl] of [["no-ssl", false], ["ssl-require", { rejectUnauthorized: false }]]) {
+                const p = new Pool({ connectionString: process.env.DATABASE_URL, ssl, connectionTimeoutMillis: 5000 });
+                try {
+                  const r = await p.query("SELECT inet_client_addr()::text AS client_ip, ssl_is_used() AS ssl_used FROM pg_stat_ssl WHERE pid = pg_backend_pid()");
+                  console.log(label, "OK:", r.rows[0]);
+                } catch (e) {
+                  console.log(label, "ERR:", e.code, e.message);
+                } finally {
+                  await p.end().catch(() => {});
+                }
+              }
+            })();
+          ' 2>&1 || true
           echo "=== backend env (password masked) ==="
           DBURL=$(grep -E '^DATABASE_URL=' /opt/pvms/app/.env 2>/dev/null | cut -d= -f2- || echo "")
           if [ -z "$DBURL" ]; then echo "DATABASE_URL missing from /opt/pvms/app/.env"; else
