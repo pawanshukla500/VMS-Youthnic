@@ -304,7 +304,7 @@ export default function AdminUploadQueuePanel() {
             type="button"
             onClick={() => void requestRetryAllStuck()}
             disabled={retryingAll || clearingMode !== null || !snapshotMatchesScope}
-            className="min-h-11 px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-semibold hover:bg-primary-hover disabled:opacity-50 transition-colors shadow-sm"
+            className="min-h-11 px-3 py-1.5 rounded-lg bg-primary text-on-primary text-xs font-semibold hover:bg-primary-hover disabled:opacity-50 transition-colors shadow-sm"
           >
             {retryingAll ? 'Retrying…' : 'Retry all stuck'}
           </button>
@@ -409,7 +409,7 @@ export default function AdminUploadQueuePanel() {
                       <button
                         onClick={() => void requestRetry(row)}
                         disabled={!row.is_stuck || pendingCommand || busyIds.has(row.recording_id)}
-                        className="min-h-11 px-3 py-1.5 rounded-lg bg-primary text-white font-label uppercase tracking-wider hover:bg-primary-container disabled:opacity-50"
+                        className="min-h-11 px-3 py-1.5 rounded-lg bg-primary text-on-primary font-label uppercase tracking-wider hover:bg-primary-container disabled:opacity-50"
                         title={row.device_online ? 'Ask the source browser to retry now' : 'Queue retry for when the source browser reconnects'}
                       >
                         {pendingCommand

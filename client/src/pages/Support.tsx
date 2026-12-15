@@ -37,7 +37,7 @@ export default function Support() {
             />
             <ul className="divide-y divide-border-subtle">
               {CHECKLIST.map((item) => (
-                <li key={item.title} className="p-5 flex items-start gap-3 hover:bg-surface-container-low transition-colors">
+                <li key={item.title} className="p-5 flex items-start gap-3">
                   <span className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center text-primary shrink-0">
                     <span className="material-symbols-outlined">{item.icon}</span>
                   </span>
