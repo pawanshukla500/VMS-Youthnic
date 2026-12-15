@@ -12,7 +12,7 @@ import { getStorage } from 'firebase-admin/storage';
 import { Resend } from 'resend';
 import { authMiddleware, isAdmin, isManagerOrAdmin, normalizeRole, resolveUserPassword, effectiveCreateRole, canResetPassword, canLinkStation, ensureOrgCustomClaims } from './middleware/auth';
 import { authorizeJobSecret, jobAuthReply, JOB_RATE_LIMIT, DOWNLOAD_RATE_LIMIT, PLAYBACK_URL_TTL_MS, isAcceptableStoragePath, sanitizeErrorMessage } from './security';
-import { buildPostgresPoolConfig } from './db/poolConfig';
+import { buildPostgresPoolConfig, connectPoolWithSslFallback } from './db/poolConfig';
 import { buildRecordingSessionUpsert, mappingStatusForRecording, buildMovedStoragePath } from './db/recordingSessions';
 import { buildPurgeStatements, buildPurgeCountStatements, purgeRetentionDays, runRetentionPurgeBatched } from './db/purge';
 import { cleanupDuplicateRecordings, summarizeDuplicateCleanup, DuplicateCleanupResult } from './db/duplicateRecordings';
@@ -251,7 +251,7 @@ server.register(rateLimit, {
 
 server.register(multipart, { limits: { fileSize: 500 * 1024 * 1024 } }); // 500MB limit
 
-const pool = new Pool(buildPostgresPoolConfig());
+let pool = new Pool(buildPostgresPoolConfig());
 
 // Order data comes from the Forward Scan database (same VPS), not from the
 // OMSGuru API: Forward Scan already syncs OMSGuru for dispatch scanning, so
@@ -1108,7 +1108,8 @@ server.get<{ Params: { token: string } }>('/api/public/videos/:token', { config:
   }
 });
 
-const requireAuth = authMiddleware(pool);
+const requireAuth = (request: FastifyRequest, reply: FastifyReply) =>
+  authMiddleware(pool)(request, reply);
 
 // Ajio WFR (wrong-fulfilment CCTV) job: reads seller.communication@ajio.com
 // mails, matches each order to its packing video, uploads the video to the
@@ -6345,6 +6346,7 @@ const port = process.env.PORT ? parseInt(process.env.PORT) : 8080;
 async function start() {
   try {
     console.log('Effective CORS origins:', allowedOrigins === true ? 'ALL (ALLOWED_ORIGINS unset)' : allowedOrigins.join(', '));
+    pool = await connectPoolWithSslFallback(pool, (config) => new Pool(config));
     await ensureRuntimeTables();
     await repairExistingVideoAssets();
     await validateFirebaseStorageBucket();
