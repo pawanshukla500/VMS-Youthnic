@@ -2,13 +2,14 @@ import { Pool } from 'pg';
 import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
-import { buildPostgresPoolConfig } from './poolConfig';
+import { buildPostgresPoolConfig, connectPoolWithSslFallback } from './poolConfig';
 
 dotenv.config();
 
-const pool = new Pool(buildPostgresPoolConfig());
+let pool = new Pool(buildPostgresPoolConfig());
 
 async function runMigrations() {
+  pool = await connectPoolWithSslFallback(pool, (config) => new Pool(config));
   const client = await pool.connect();
   try {
     console.log('Starting migrations...');

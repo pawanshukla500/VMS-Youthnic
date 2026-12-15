@@ -158,9 +158,11 @@ services:
       - "traefik.http.routers.pvms-frontend.tls.certresolver=letsencrypt"
       - "traefik.http.routers.pvms-frontend.priority=10"
       - "traefik.http.services.pvms-frontend.loadbalancer.server.port=80"
+    # Start nginx even while the backend is booting or recovering so Traefik
+    # serves the UI (with its built-in unreachable-server notice) instead of
+    # a raw 404 page not found; deploy-hostinger.yml verifies /health/live.
     depends_on:
-      backend:
-        condition: service_healthy
+      - backend
 
 networks:
   shared_infra:
