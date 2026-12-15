@@ -4,7 +4,7 @@ import { authFetch } from '../utils/authFetch';
 import { getApiBaseUrl } from '../utils/apiBase';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
-import { PageHeader, Card, CardHeader, StatusBadge, EmptyState } from '../components/ui';
+import { backdropClose, ConfirmDialog, PageHeader, Card, CardHeader, StatusBadge, EmptyState, useDialogBehavior } from '../components/ui';
 import { isAdminRole, isManagerOrAdminRole } from '../utils/roles';
 
 const API_URL = getApiBaseUrl();
@@ -45,6 +45,11 @@ export default function Users() {
   const [pwShow, setPwShow] = useState(false);
   const [pwSaving, setPwSaving] = useState(false);
   const [pwResult, setPwResult] = useState<{ email: string; password: string } | null>(null);
+  const createPanelRef = useDialogBehavior(isCreating, () => setIsCreating(false));
+  const credsPanelRef = useDialogBehavior(Boolean(createdCreds), () => setCreatedCreds(null));
+  const pwPanelRef = useDialogBehavior(Boolean(pwTarget), () => closePwModal());
+  const editNamePanelRef = useDialogBehavior(isEditingName, () => setIsEditingName(false));
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; email: string } | null>(null);
 
   function generatePassword(length = 12) {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
@@ -169,7 +174,6 @@ export default function Users() {
   };
 
   const handleDeleteUser = async (userId: string) => {
-    if (!confirm('Are you sure you want to permanently delete this user?')) return;
     try {
       const res = await authFetch(`${API_URL}/api/admin/users/${userId}`, {
         method: 'DELETE'
@@ -231,10 +235,11 @@ export default function Users() {
         )}
         {error && (
           <Card className="p-4 border-critical/20 bg-critical/10 text-critical font-body-sm text-body-sm">
-            <span className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="material-symbols-outlined text-sm">error</span>
-              {error.message}
-            </span>
+              <span>{error.message}</span>
+              <button type="button" onClick={() => mutate(`${API_URL}/api/admin/users`)} className="ml-auto min-h-11 px-3 rounded-lg border border-critical/30 font-semibold text-sm shrink-0">Retry</button>
+            </div>
           </Card>
         )}
         {!isLoading && !error && (
@@ -276,6 +281,7 @@ export default function Users() {
                       <td className="p-4"><StatusBadge status={user.role} /></td>
                       <td className="p-4">
                         <select
+                          aria-label={`Default station for ${user.email}`}
                           className="bg-surface-container-lowest border border-border-subtle rounded-lg px-2 py-1.5 text-sm text-on-surface w-40 focus:ring-2 focus:ring-primary focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
                           value={user.default_station_id || ''}
                           disabled={!isAdminUI && !isPackerRow(user)}
@@ -296,17 +302,17 @@ export default function Users() {
                             {(isAdminUI || isPackerRow(user)) && (
                             <button
                               onClick={() => openPwModal(user.id, user.email)}
-                              title="Set Password"
-                              className="p-2 rounded-lg text-secondary hover:text-primary hover:bg-primary/10 transition-colors"
+                              title="Set Password" aria-label="Set password"
+                              className="min-h-11 min-w-11 inline-flex items-center justify-center p-2 rounded-lg text-secondary hover:text-primary hover:bg-primary/10 transition-colors"
                             >
                               <span className="material-symbols-outlined text-sm">lock_reset</span>
                             </button>
                             )}
                             {isAdminUI && (
                             <button
-                              onClick={() => handleDeleteUser(user.id)}
-                              title="Delete User"
-                              className="p-2 rounded-lg text-secondary hover:text-critical hover:bg-critical/10 transition-colors"
+                              onClick={() => setPendingDelete({ id: user.id, email: user.email })}
+                              title="Delete User" aria-label="Delete user"
+                              className="min-h-11 min-w-11 inline-flex items-center justify-center p-2 rounded-lg text-secondary hover:text-critical hover:bg-critical/10 transition-colors"
                             >
                               <span className="material-symbols-outlined text-sm">delete</span>
                             </button>
@@ -339,22 +345,23 @@ export default function Users() {
         )}
 
         {isCreating && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div ref={createPanelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Create user" onMouseDown={backdropClose(() => setIsCreating(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
             <Card className="w-full max-w-md">
               <CardHeader
                 icon="person_add"
                 title="Create User"
                 description="Invite a new team member"
                 action={
-                  <button onClick={() => setIsCreating(false)} className="p-2 rounded-lg text-secondary hover:text-on-surface hover:bg-surface-container transition-colors" title="Close">
+                  <button onClick={() => setIsCreating(false)} className="min-h-11 min-w-11 inline-flex items-center justify-center p-2 rounded-lg text-secondary hover:text-on-surface hover:bg-surface-container transition-colors" title="Close" aria-label="Close">
                     <span className="material-symbols-outlined">close</span>
                   </button>
                 }
               />
               <form onSubmit={handleCreate} className="p-5 flex flex-col gap-4">
                 <div>
-                  <label className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Name</label>
+                  <label htmlFor="new-user-name" className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Name</label>
                   <input
+                    id="new-user-name"
                     type="text"
                     required
                     placeholder="John Doe"
@@ -364,8 +371,9 @@ export default function Users() {
                   />
                 </div>
                 <div>
-                  <label className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Email Address</label>
+                  <label htmlFor="new-user-email" className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Email Address</label>
                   <input
+                    id="new-user-email"
                     type="email"
                     required
                     placeholder="packer@example.com"
@@ -375,9 +383,10 @@ export default function Users() {
                   />
                 </div>
                 <div>
-                  <label className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Role</label>
+                  <label htmlFor="new-user-role" className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Role</label>
                   {isAdminUI ? (
                   <select
+                    id="new-user-role"
                     value={newRole}
                     onChange={e => setNewRole(e.target.value)}
                     className="w-full bg-surface-container-lowest border border-border-subtle rounded-lg px-3 py-2 font-body-sm text-body-sm text-on-surface focus:ring-2 focus:ring-primary focus:outline-none"
@@ -391,10 +400,11 @@ export default function Users() {
                   )}
                 </div>
                 <div>
-                  <label className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Password (optional)</label>
+                  <label htmlFor="new-user-password" className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Password (optional)</label>
                   <input
                     type="text"
                     placeholder="Blank = random"
+                    id="new-user-password"
                     value={newPassword}
                     onChange={e => setNewPassword(e.target.value)}
                     className="w-full bg-surface-container-lowest border border-border-subtle rounded-lg px-3 py-2 font-body-sm text-body-sm text-on-surface focus:ring-2 focus:ring-primary focus:outline-none"
@@ -426,7 +436,7 @@ export default function Users() {
         )}
 
         {createdCreds && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div ref={credsPanelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="User created" className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
             <Card className="w-full max-w-md">
               <CardHeader
                 icon="key"
@@ -440,8 +450,8 @@ export default function Users() {
                   <button
                     type="button"
                     onClick={() => copyText(createdCreds.password)}
-                    className="p-1.5 rounded-lg text-secondary hover:text-primary hover:bg-primary/10 transition-colors"
-                    title="Copy password"
+                    className="min-h-11 min-w-11 inline-flex items-center justify-center p-2.5 rounded-lg text-secondary hover:text-primary hover:bg-primary/10 transition-colors"
+                    title="Copy password" aria-label="Copy password"
                   >
                     <span className="material-symbols-outlined text-sm">content_copy</span>
                   </button>
@@ -459,14 +469,14 @@ export default function Users() {
         )}
 
         {pwTarget && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div ref={pwPanelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Set password" onMouseDown={backdropClose(() => closePwModal())} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
             <Card className="w-full max-w-md">
               <CardHeader
                 icon="lock_reset"
                 title="Set Password"
                 description={pwTarget.email}
                 action={
-                  <button onClick={closePwModal} className="p-2 rounded-lg text-secondary hover:text-on-surface hover:bg-surface-container transition-colors" title="Close">
+                  <button onClick={closePwModal} className="min-h-11 min-w-11 inline-flex items-center justify-center p-2 rounded-lg text-secondary hover:text-on-surface hover:bg-surface-container transition-colors" title="Close" aria-label="Close">
                     <span className="material-symbols-outlined">close</span>
                   </button>
                 }
@@ -479,8 +489,8 @@ export default function Users() {
                     <button
                       type="button"
                       onClick={() => copyText(pwResult.password)}
-                      className="p-1.5 rounded-lg text-secondary hover:text-primary hover:bg-primary/10 transition-colors"
-                      title="Copy password"
+                      className="min-h-11 min-w-11 inline-flex items-center justify-center p-2.5 rounded-lg text-secondary hover:text-primary hover:bg-primary/10 transition-colors"
+                      title="Copy password" aria-label="Copy password"
                     >
                       <span className="material-symbols-outlined text-sm">content_copy</span>
                     </button>
@@ -496,9 +506,10 @@ export default function Users() {
               ) : (
                 <form onSubmit={handleSavePassword} className="p-5 flex flex-col gap-4">
                   <div>
-                    <label className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">New password</label>
+                    <label htmlFor="pw-new-password" className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">New password</label>
                     <div className="relative">
                       <input
+                        id="pw-new-password"
                         type={pwShow ? 'text' : 'password'}
                         value={pwValue}
                         onChange={(e) => setPwValue(e.target.value)}
@@ -509,8 +520,8 @@ export default function Users() {
                       <button
                         type="button"
                         onClick={() => setPwShow((s) => !s)}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-secondary hover:text-primary transition-colors"
-                        title={pwShow ? 'Hide' : 'Show'}
+                        className="absolute right-1 top-1/2 -translate-y-1/2 min-h-11 min-w-11 inline-flex items-center justify-center p-2.5 rounded text-secondary hover:text-primary transition-colors"
+                        title={pwShow ? 'Hide' : 'Show'} aria-label={pwShow ? 'Hide password' : 'Show password'}
                       >
                         <span className="material-symbols-outlined text-sm">{pwShow ? 'visibility_off' : 'visibility'}</span>
                       </button>
@@ -549,25 +560,26 @@ export default function Users() {
         )}
 
         {isEditingName && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div ref={editNamePanelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Update my name" onMouseDown={backdropClose(() => setIsEditingName(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
             <Card className="w-full max-w-sm">
               <CardHeader
                 icon="edit"
                 title="Update My Name"
                 description="Change your display name"
                 action={
-                  <button onClick={() => setIsEditingName(false)} className="p-2 rounded-lg text-secondary hover:text-on-surface hover:bg-surface-container transition-colors" title="Close">
+                  <button onClick={() => setIsEditingName(false)} className="min-h-11 min-w-11 inline-flex items-center justify-center p-2 rounded-lg text-secondary hover:text-on-surface hover:bg-surface-container transition-colors" title="Close" aria-label="Close">
                     <span className="material-symbols-outlined">close</span>
                   </button>
                 }
               />
               <form onSubmit={handleUpdateName} className="p-5 flex flex-col gap-4">
                 <div>
-                  <label className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Full Name</label>
+                  <label htmlFor="edit-name" className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Full Name</label>
                   <input
                     type="text"
                     required
                     placeholder="Your Name"
+                    id="edit-name"
                     value={editName}
                     onChange={e => setEditName(e.target.value)}
                     className="w-full bg-surface-container-lowest border border-border-subtle rounded-lg px-3 py-2 font-body-sm text-body-sm text-on-surface focus:ring-2 focus:ring-primary focus:outline-none"
@@ -593,6 +605,15 @@ export default function Users() {
             </Card>
           </div>
         )}
+        <ConfirmDialog
+          open={pendingDelete !== null}
+          destructive
+          title="Delete this user?"
+          message={pendingDelete ? `Permanently delete ${pendingDelete.email}? This cannot be undone.` : ''}
+          confirmLabel="Delete user"
+          onConfirm={() => { const target = pendingDelete; setPendingDelete(null); if (target) void handleDeleteUser(target.id); }}
+          onCancel={() => setPendingDelete(null)}
+        />
       </main>
       </>
       )}

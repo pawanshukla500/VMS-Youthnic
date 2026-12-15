@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Card } from './ui';
+import { Card, ConfirmDialog } from './ui';
 import { useAuth } from '../context/AuthContext';
 import { authFetch } from '../utils/authFetch';
 import { getApiBaseUrl } from '../utils/apiBase';
@@ -100,6 +100,7 @@ export default function AdminUploadQueuePanel() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [retryingAll, setRetryingAll] = useState(false);
   const [clearingMode, setClearingMode] = useState<'stale' | 'all' | null>(null);
+  const [pendingClear, setPendingClear] = useState<'stale' | 'all' | null>(null);
   const refreshQueueRef = useRef<() => Promise<void>>(async () => {});
 
   const requestRetryAllStuck = async () => {
@@ -123,12 +124,6 @@ export default function AdminUploadQueuePanel() {
 
   const requestClearQueue = async (mode: 'stale' | 'all') => {
     if (!snapshotMatchesScope || clearingMode) return;
-    if (
-      mode === 'all'
-      && !window.confirm('Clear all rows from the organization upload queue? Local recordings still saved on online packing PCs will automatically re-report.')
-    ) {
-      return;
-    }
     const requestedScopeKey = identityScopeKey;
     setClearingMode(mode);
     try {
@@ -309,24 +304,24 @@ export default function AdminUploadQueuePanel() {
             type="button"
             onClick={() => void requestRetryAllStuck()}
             disabled={retryingAll || clearingMode !== null || !snapshotMatchesScope}
-            className="px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-semibold hover:bg-primary-hover disabled:opacity-50 transition-colors shadow-sm"
+            className="min-h-11 px-3 py-1.5 rounded-lg bg-primary text-white text-xs font-semibold hover:bg-primary-hover disabled:opacity-50 transition-colors shadow-sm"
           >
             {retryingAll ? 'Retrying…' : 'Retry all stuck'}
           </button>
           <button
             type="button"
-            onClick={() => void requestClearQueue('stale')}
+            onClick={() => setPendingClear('stale')}
             disabled={clearingMode !== null || retryingAll || !snapshotMatchesScope}
-            className="px-3 py-1.5 rounded-lg border border-border-subtle bg-surface-container-low text-on-surface text-xs font-semibold hover:bg-surface-container disabled:opacity-50 transition-colors"
+            className="min-h-11 px-3 py-1.5 rounded-lg border border-border-subtle bg-surface-container-low text-on-surface text-xs font-semibold hover:bg-surface-container disabled:opacity-50 transition-colors"
             title="Remove already-uploaded, unavailable, oversized (>250 MB), and >7d offline stale queue rows"
           >
             {clearingMode === 'stale' ? 'Clearing stale…' : 'Clear stale'}
           </button>
           <button
             type="button"
-            onClick={() => void requestClearQueue('all')}
+            onClick={() => setPendingClear('all')}
             disabled={clearingMode !== null || retryingAll || !snapshotMatchesScope}
-            className="px-3 py-1.5 rounded-lg border border-error/40 bg-error/10 text-error text-xs font-semibold hover:bg-error/20 disabled:opacity-50 transition-colors"
+            className="min-h-11 px-3 py-1.5 rounded-lg border border-error/40 bg-error/10 text-error text-xs font-semibold hover:bg-error/20 disabled:opacity-50 transition-colors"
             title="Clear all organization queue telemetry rows (active PCs re-sync local pending uploads automatically)"
           >
             {clearingMode === 'all' ? 'Clearing all…' : 'Clear queue'}
@@ -338,15 +333,25 @@ export default function AdminUploadQueuePanel() {
           <input
             type="search"
             placeholder="Search packer, tracking, order"
+            aria-label="Search organization upload queue"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            className="w-64 px-3 py-1.5 rounded-lg border border-border-subtle bg-surface-bg text-body focus:outline-none focus:ring-2 focus:ring-primary"
+            className="w-64 min-h-11 px-3 py-1.5 rounded-lg border border-border-subtle bg-surface-bg text-body focus:outline-none focus:ring-2 focus:ring-primary"
           />
         </div>
       </div>
       <p className="text-xs text-secondary mt-3">
         Queue rows are reported by authenticated source browsers; telemetry contains metadata only and does not prove the local video bytes still exist. Retry commands run on the originating browser, which confirms whether its bytes are available.
       </p>
+      <ConfirmDialog
+        open={pendingClear !== null}
+        destructive={pendingClear === 'all'}
+        title={pendingClear === 'all' ? 'Clear all queue rows?' : 'Clear stale queue rows?'}
+        message={pendingClear === 'all' ? 'All rows are removed from the organization upload queue. Local recordings still saved on online packing PCs will automatically re-report.' : 'Already-uploaded, unavailable, oversized (>250 MB), and >7d offline stale rows will be removed.'}
+        confirmLabel={pendingClear === 'all' ? 'Clear queue' : 'Clear stale rows'}
+        onConfirm={() => { const mode = pendingClear; setPendingClear(null); if (mode) void requestClearQueue(mode); }}
+        onCancel={() => setPendingClear(null)}
+      />
       {loadError && <div role="alert" className="mt-3 text-sm text-error">{loadError}</div>}
       {loading ? (
         <div className="py-6 text-secondary">Loading organization queue…</div>
@@ -404,7 +409,7 @@ export default function AdminUploadQueuePanel() {
                       <button
                         onClick={() => void requestRetry(row)}
                         disabled={!row.is_stuck || pendingCommand || busyIds.has(row.recording_id)}
-                        className="px-3 py-1.5 rounded-lg bg-primary text-white font-label uppercase tracking-wider hover:bg-primary-container disabled:opacity-50"
+                        className="min-h-11 px-3 py-1.5 rounded-lg bg-primary text-white font-label uppercase tracking-wider hover:bg-primary-container disabled:opacity-50"
                         title={row.device_online ? 'Ask the source browser to retry now' : 'Queue retry for when the source browser reconnects'}
                       >
                         {pendingCommand

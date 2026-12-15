@@ -13,7 +13,7 @@ const fetcher = async (url: string) => {
 };
 
 export default function SystemHealth() {
-  const { data, error, isLoading } = useSWR(`${API_URL}/api/admin/system-health`, fetcher, {
+  const { data, error, isLoading, mutate } = useSWR(`${API_URL}/api/admin/system-health`, fetcher, {
     refreshInterval: 15000
   });
 
@@ -44,9 +44,10 @@ export default function SystemHealth() {
           </div>
         )}
         {error && (
-          <div className="p-4 bg-critical/10 text-critical border border-critical/20 rounded-lg flex items-start gap-2">
+          <div className="p-4 bg-critical/10 text-critical border border-critical/20 rounded-lg flex flex-wrap items-start gap-2">
             <span className="material-symbols-outlined">error</span>
             <p className="font-body-sm text-body-sm">{error.message}</p>
+            <button type="button" onClick={() => void mutate()} className="ml-auto min-h-11 px-3 rounded-lg border border-critical/30 font-semibold text-sm shrink-0">Retry</button>
           </div>
         )}
         {data && (
@@ -176,7 +177,7 @@ function RecordingQualityCard({ quality }: { quality: any }) {
   return (
     <Card>
       <CardHeader icon="videocam" title="Recording quality (24 h)" description="Frame timing reported by the packing stations" />
-      <div className="p-6 grid grid-cols-2 lg:grid-cols-5 gap-6">
+      <div className="p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-6">
         {videos === 0 ? (
           <p className="col-span-full font-body-sm text-body-sm text-secondary">
             No measured recordings yet — stations report this after updating to the new recorder.
@@ -208,7 +209,7 @@ function ServerResourcesCard({ server }: { server: any }) {
   return (
     <Card>
       <CardHeader icon="memory" title="Server resources" description="Backend process, sampled every minute" />
-      <div className="p-6 grid grid-cols-2 lg:grid-cols-4 gap-6">
+      <div className="p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
         <Metric label="Memory (RSS)" value={`${server.rssMb} MB`} hint={`peak ${server.peakRssMb} MB · heap ${server.heapUsedMb}/${server.heapTotalMb} MB`} tone={server.rssMb > 450 ? 'text-warning' : 'text-on-surface'} />
         <Metric label="Event-loop delay p99" value={`${server.eventLoopP99Ms} ms`} hint={`peak ${server.peakEventLoopP99Ms} ms · max ${server.eventLoopMaxMs} ms`} tone={server.eventLoopP99Ms > 200 ? 'text-warning' : 'text-on-surface'} />
         <Metric label="Uptime" value={formatUptime(Number(server.uptimeSeconds || 0))} />

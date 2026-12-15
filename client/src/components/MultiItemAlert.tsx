@@ -11,27 +11,34 @@ export function MultiItemAlert({
   trackingId,
   durationMs,
   onClose,
+  onPause,
+  onResume,
 }: {
   summary: ParcelSummary;
   trackingId: string;
   durationMs: number;
   onClose: () => void;
+  onPause?: () => void;
+  onResume?: () => void;
 }) {
   const many = summary.groups.length > 3;
   return (
     <div
-      role="alertdialog"
-      aria-live="assertive"
+      role="alert"
       aria-labelledby="multi-item-title"
       aria-describedby="multi-item-headline"
-      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/60"
+      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/60 overflow-y-auto"
+      onPointerEnter={onPause}
+      onPointerLeave={onResume}
+      onFocus={onPause}
+      onBlur={onResume}
       // mousedown + preventDefault: closing must not move focus off the scan input.
       onMouseDown={(e) => {
         e.preventDefault();
         onClose();
       }}
     >
-      <div className={`w-full ${many ? 'max-w-4xl' : 'max-w-2xl'} rounded-2xl bg-surface-card border-2 border-warning shadow-2xl overflow-hidden`}>
+      <div className={`w-full ${many ? 'max-w-4xl' : 'max-w-2xl'} rounded-2xl bg-surface-card border-2 border-warning shadow-2xl max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden my-auto`}>
         <div className="bg-warning text-black px-5 py-3 flex items-center gap-3">
           <span className="material-symbols-outlined text-[32px]" aria-hidden="true">inventory_2</span>
           <div className="min-w-0">
@@ -44,7 +51,7 @@ export function MultiItemAlert({
           </div>
         </div>
 
-        <div className={`p-4 grid gap-3 ${many ? 'grid-cols-2 sm:grid-cols-4' : summary.groups.length === 1 ? 'grid-cols-1 max-w-xs mx-auto' : 'grid-cols-2 sm:grid-cols-3'} max-h-[62vh] overflow-y-auto`}>
+        <div className={`p-4 grid gap-3 ${many ? 'grid-cols-2 sm:grid-cols-4' : summary.groups.length === 1 ? 'grid-cols-1 max-w-xs mx-auto' : 'grid-cols-2 sm:grid-cols-3'} max-h-[62vh] overflow-y-auto min-h-0`}>
           {summary.groups.map((group) => (
             <div key={group.sku} className="rounded-xl border border-border-subtle bg-surface-bg overflow-hidden">
               <div className="aspect-square bg-surface-container relative overflow-hidden">
@@ -65,7 +72,7 @@ export function MultiItemAlert({
                   <p className="font-body-sm text-xs text-on-surface-variant mt-0.5 line-clamp-2" title={group.title}>{group.title}</p>
                 )}
                 {group.imageMatch === 'style' && (
-                  <p className="text-[11px] font-semibold text-amber-800 mt-1">Photo shows another size</p>
+                  <p className="text-[11px] font-semibold text-warning mt-1">Photo shows another size</p>
                 )}
                 {!group.imageUrl && (
                   <p className="text-[11px] text-on-surface-variant mt-1">No photo — check the SKU code</p>

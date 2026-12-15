@@ -75,7 +75,7 @@ export function ScanMatchAlert({
                   type="button"
                   autoFocus={index === 0}
                   onClick={() => onPick(candidate)}
-                  className="w-full text-left font-technical font-bold text-on-surface bg-surface-container hover:bg-primary/10 border border-border-subtle rounded-lg px-3 py-2 break-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+                  className="min-h-11 w-full text-left font-technical font-bold text-on-surface bg-surface-container hover:bg-primary/10 border border-border-subtle rounded-lg px-3 py-2.5 break-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
                 >
                   {candidate}
                 </button>
@@ -88,7 +88,7 @@ export function ScanMatchAlert({
             type="button"
             autoFocus={candidates.length === 0}
             onClick={onRescan}
-            className="px-4 py-2 rounded-lg bg-primary text-white font-semibold text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+            className="min-h-11 inline-flex items-center px-4 py-2.5 rounded-lg bg-primary text-white font-semibold text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
           >
             Rescan parcel label
           </button>
@@ -96,7 +96,7 @@ export function ScanMatchAlert({
             <button
               type="button"
               onClick={onRecordAnyway}
-              className="px-4 py-2 rounded-lg border border-border-subtle text-on-surface font-semibold text-sm hover:bg-surface-container-low focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+              className="min-h-11 inline-flex items-center px-4 py-2.5 rounded-lg border border-border-subtle text-on-surface font-semibold text-sm hover:bg-surface-container-low focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
             >
               Record with scanned ID anyway
             </button>

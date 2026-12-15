@@ -96,7 +96,7 @@ export function DashboardAnalyticsTab({
   return (
     <div className="space-y-6">
       {/* Ops Header */}
-      <div className="bg-white border border-border-subtle rounded-xl p-5 sm:p-6 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="bg-surface-card border border-border-subtle rounded-xl p-5 sm:p-6 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 mb-1.5">
             <span className="px-2.5 py-0.5 rounded-md text-xs font-medium bg-primary/10 text-primary border border-primary/20">
@@ -146,35 +146,53 @@ export function DashboardAnalyticsTab({
       </div>
 
       {/* Sub-Navigation Tabs */}
-      <div className="border-b border-border-subtle flex flex-wrap gap-2" role="tablist" aria-label="Analytics view selection">
+      <div
+        className="border-b border-border-subtle flex flex-wrap gap-2"
+        role="tablist"
+        aria-label="Analytics view selection"
+        onKeyDown={(e) => {
+          const tabs = ['volume', 'stations', 'packers', 'logistics', 'marketplaces'] as const;
+          const idx = tabs.indexOf(analyticsView);
+          let next: (typeof tabs)[number] | null = null;
+          if (e.key === 'ArrowRight') next = tabs[(idx + 1) % tabs.length];
+          else if (e.key === 'ArrowLeft') next = tabs[(idx - 1 + tabs.length) % tabs.length];
+          else if (e.key === 'Home') next = tabs[0];
+          else if (e.key === 'End') next = tabs[tabs.length - 1];
+          if (next) {
+            e.preventDefault();
+            setAnalyticsView(next);
+            document.getElementById(`analytics-tab-${next}`)?.focus();
+          }
+        }}
+      >
         <AnalyticsNavButton
           label="Packing Volume & Trends"
           icon={<BarChart2 className="w-4 h-4" />}
-          active={analyticsView === 'volume'}
+          id="analytics-tab-volume" tabIndex={analyticsView === 'volume' ? 0 : -1} active={analyticsView === 'volume'}
           onClick={() => setAnalyticsView('volume')}
         />
         <AnalyticsNavButton
           label="Station Efficiency"
           icon={<Gauge className="w-4 h-4" />}
-          active={analyticsView === 'stations'}
+          id="analytics-tab-stations" tabIndex={analyticsView === 'stations' ? 0 : -1} active={analyticsView === 'stations'}
           onClick={() => setAnalyticsView('stations')}
         />
         <AnalyticsNavButton
           label="Packer Productivity"
           icon={<Award className="w-4 h-4" />}
-          active={analyticsView === 'packers'}
+          id="analytics-tab-packers" tabIndex={analyticsView === 'packers' ? 0 : -1} active={analyticsView === 'packers'}
           onClick={() => setAnalyticsView('packers')}
         />
         <AnalyticsNavButton
           label="Logistics & Carrier Mix"
           icon={<Truck className="w-4 h-4" />}
-          active={analyticsView === 'logistics'}
+          id="analytics-tab-logistics" tabIndex={analyticsView === 'logistics' ? 0 : -1} active={analyticsView === 'logistics'}
           onClick={() => setAnalyticsView('logistics')}
         />
         <AnalyticsNavButton
           label="Marketplaces"
           icon={<PieIcon className="w-4 h-4" />}
-          active={analyticsView === 'marketplaces'}
+          id="analytics-tab-marketplaces" tabIndex={analyticsView === 'marketplaces' ? 0 : -1} active={analyticsView === 'marketplaces'}
           onClick={() => setAnalyticsView('marketplaces')}
         />
       </div>
@@ -379,6 +397,9 @@ export function DashboardAnalyticsTab({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-subtle/80">
+                  {(stats?.packerLeaderboard || []).length === 0 && (
+                    <tr><td colSpan={5} className="py-8 px-5 text-center"><EmptyState icon="group" title="No packer data yet" hint="Packers appear here once they record parcels." /></td></tr>
+                  )}
                   {(stats?.packerLeaderboard || []).map((p: any, i: number) => {
                     const avgSec = Number(p.avg_duration_seconds) || 30;
                     const isFast = avgSec <= 30;
@@ -578,17 +599,23 @@ function AnalyticsNavButton({
   icon,
   active,
   onClick,
+  id,
+  tabIndex,
 }: {
   label: string;
   icon: React.ReactNode;
   active: boolean;
   onClick: () => void;
+  id?: string;
+  tabIndex?: number;
 }) {
   return (
     <button
       type="button"
+      id={id}
       role="tab"
       aria-selected={active}
+      tabIndex={tabIndex}
       onClick={onClick}
       className={`px-4 py-2.5 rounded-t-xl text-xs font-semibold flex items-center gap-2 border-b-2 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
         active

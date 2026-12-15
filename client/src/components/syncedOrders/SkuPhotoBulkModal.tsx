@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import { authFetch } from '../../utils/authFetch';
 import { getApiBaseUrl } from '../../utils/apiBase';
+import { backdropClose, useDialogBehavior } from '../ui';
 
 const API_URL = getApiBaseUrl();
 
@@ -17,6 +18,9 @@ export function SkuPhotoBulkModal({ onClose, onSuccess }: SkuPhotoBulkModalProps
   const [isDragging, setIsDragging] = useState(false);
   const [downloadingAll, setDownloadingAll] = useState(false);
   const [downloadingMissing, setDownloadingMissing] = useState(false);
+  const panelRef = useDialogBehavior(true, onClose);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const titleId = useId();
   const [result, setResult] = useState<{
     ok: boolean;
     imported: number;
@@ -160,9 +164,10 @@ export function SkuPhotoBulkModal({ onClose, onSuccess }: SkuPhotoBulkModalProps
       className="fixed inset-0 z-[60] bg-black/50 flex items-start justify-center overflow-y-auto p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Bulk SKU Photos"
+      aria-labelledby={titleId}
+      onMouseDown={backdropClose(onClose)}
     >
-      <div className="bg-surface-card rounded-xl border border-border-subtle shadow-xl w-full max-w-2xl my-8 overflow-hidden">
+      <div ref={panelRef} tabIndex={-1} className="bg-surface-card rounded-xl border border-border-subtle shadow-xl w-full max-w-2xl my-8 overflow-hidden">
         {/* Header */}
         <div className="p-5 border-b border-border-subtle flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -170,7 +175,7 @@ export function SkuPhotoBulkModal({ onClose, onSuccess }: SkuPhotoBulkModalProps
               <span className="material-symbols-outlined">photo_library</span>
             </div>
             <div>
-              <h3 className="font-headline-2 text-headline-2 text-on-surface">Bulk SKU Photo Links</h3>
+              <h3 id={titleId} className="font-headline-2 text-headline-2 text-on-surface">Bulk SKU Photo Links</h3>
               <p className="font-body-sm text-body-sm text-secondary">
                 Download catalogue photo links or upload CSV/Excel to replace photo links batch-wise.
               </p>
@@ -179,7 +184,7 @@ export function SkuPhotoBulkModal({ onClose, onSuccess }: SkuPhotoBulkModalProps
           <button
             type="button"
             onClick={onClose}
-            className="text-secondary hover:text-on-surface p-1 rounded-lg"
+            className="min-h-11 min-w-11 inline-flex items-center justify-center text-secondary hover:text-on-surface p-2 rounded-lg shrink-0"
             aria-label="Close"
           >
             <span className="material-symbols-outlined">close</span>
@@ -207,7 +212,7 @@ export function SkuPhotoBulkModal({ onClose, onSuccess }: SkuPhotoBulkModalProps
               type="button"
               disabled={downloadingMissing || isSubmitting}
               onClick={() => handleDownload('/api/sku-images/export-missing', 'sku-photos-missing.csv', setDownloadingMissing)}
-              className="px-3 py-2 rounded-lg text-body-sm font-medium border border-amber-500/30 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 flex items-center gap-1.5 disabled:opacity-50"
+              className="px-3 py-2 rounded-lg text-body-sm font-medium border border-warning/30 bg-warning/10 text-warning hover:bg-warning/20 flex items-center gap-1.5 disabled:opacity-50"
               title="Download SKUs from orders and catalogue that currently lack photo links"
             >
               <span className={`material-symbols-outlined text-sm ${downloadingMissing ? 'animate-spin' : ''}`}>
@@ -239,6 +244,11 @@ export function SkuPhotoBulkModal({ onClose, onSuccess }: SkuPhotoBulkModalProps
             </p>
 
             <div
+              role="button"
+              tabIndex={0}
+              aria-label="Choose a CSV or Excel file"
+              onClick={(e) => { if (!(e.target as HTMLElement).closest('input,button,textarea,select,a')) fileInputRef.current?.click(); }}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInputRef.current?.click(); } }}
               onDragOver={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -276,6 +286,8 @@ export function SkuPhotoBulkModal({ onClose, onSuccess }: SkuPhotoBulkModalProps
               </p>
               <p className="text-xs text-secondary mt-1">Accepts .csv, .xlsx</p>
               <input
+                ref={fileInputRef}
+                aria-label="CSV or Excel file to upload"
                 type="file"
                 accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                 onChange={(e) => {
@@ -297,6 +309,7 @@ export function SkuPhotoBulkModal({ onClose, onSuccess }: SkuPhotoBulkModalProps
                 Or paste CSV text directly
               </summary>
               <textarea
+                aria-label="Paste CSV text directly"
                 value={csvText}
                 onChange={(e) => {
                   setCsvText(e.target.value);

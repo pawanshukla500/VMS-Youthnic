@@ -90,7 +90,11 @@ html:not(.icons-ready) .material-symbols-outlined {
     .animate-enter-2,
     .animate-enter-3,
     .animate-enter-4,
-    .animate-enter-5 {
+    .animate-enter-5,
+    .animate-spin,
+    .animate-pulse,
+    .animate-fade-in-up,
+    .multi-item-countdown {
       animation: none;
     }
   }

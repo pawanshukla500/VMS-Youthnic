@@ -90,7 +90,8 @@ export default function Dashboard() {
               type="button"
               title="Refresh stats"
               onClick={() => void mutate()}
-              className="text-on-surface-variant hover:text-primary transition-colors p-1"
+              aria-label="Refresh stats"
+              className="min-h-11 min-w-11 inline-flex items-center justify-center text-on-surface-variant hover:text-primary transition-colors p-2.5 rounded-lg"
             >
               <RefreshCw className="w-4 h-4" aria-hidden />
             </button>
@@ -99,7 +100,8 @@ export default function Dashboard() {
               type="button"
               title="System health"
               onClick={() => navigate('/system-health')}
-              className="text-on-surface-variant hover:text-primary transition-colors p-1"
+              aria-label="System health"
+              className="min-h-11 min-w-11 inline-flex items-center justify-center text-on-surface-variant hover:text-primary transition-colors p-2.5 rounded-lg"
             >
               <Bell className="w-5 h-5" aria-hidden />
             </button>
@@ -107,7 +109,8 @@ export default function Dashboard() {
               type="button"
               title="Settings"
               onClick={() => navigate('/settings')}
-              className="text-on-surface-variant hover:text-primary transition-colors p-1"
+              aria-label="Settings"
+              className="min-h-11 min-w-11 inline-flex items-center justify-center text-on-surface-variant hover:text-primary transition-colors p-2.5 rounded-lg"
             >
               <SettingsIcon className="w-5 h-5" aria-hidden />
             </button>
@@ -116,27 +119,57 @@ export default function Dashboard() {
       />
 
       {/* Main Tab Bar */}
-      <div className="bg-white border-b border-border-subtle px-gutter pt-2 sticky top-0 z-10 shadow-2xs">
-        <div className="flex gap-2 overflow-x-auto no-scrollbar" role="tablist" aria-label="Dashboard views">
+      <div className="bg-surface-card border-b border-border-subtle px-gutter pt-2 sticky top-0 z-10 shadow-2xs">
+        <div
+          className="flex gap-2 overflow-x-auto no-scrollbar"
+          role="tablist"
+          aria-label="Dashboard views"
+          onKeyDown={(e) => {
+            const tabs = ['overview', 'orders', 'analytics', 'logistics'] as const;
+            const idx = tabs.indexOf(activeTab);
+            let next: (typeof tabs)[number] | null = null;
+            if (e.key === 'ArrowRight') next = tabs[(idx + 1) % tabs.length];
+            else if (e.key === 'ArrowLeft') next = tabs[(idx - 1 + tabs.length) % tabs.length];
+            else if (e.key === 'Home') next = tabs[0];
+            else if (e.key === 'End') next = tabs[tabs.length - 1];
+            if (next) {
+              e.preventDefault();
+              setTab(next);
+              document.getElementById(`dashboard-tab-${next}`)?.focus();
+            }
+          }}
+        >
           <TabButton
+            id="dashboard-tab-overview"
+            controls="dashboard-panel-overview"
+            tabIndex={activeTab === 'overview' ? 0 : -1}
             active={activeTab === 'overview'}
             onClick={() => setTab('overview')}
             icon={<LayoutDashboard className="w-4 h-4" />}
             label="Overview"
           />
           <TabButton
+            id="dashboard-tab-orders"
+            controls="dashboard-panel-orders"
+            tabIndex={activeTab === 'orders' ? 0 : -1}
             active={activeTab === 'orders'}
             onClick={() => setTab('orders')}
             icon={<PackageSearch className="w-4 h-4" />}
             label="Orders Hub"
           />
           <TabButton
+            id="dashboard-tab-analytics"
+            controls="dashboard-panel-analytics"
+            tabIndex={activeTab === 'analytics' ? 0 : -1}
             active={activeTab === 'analytics'}
             onClick={() => setTab('analytics')}
             icon={<BarChart3 className="w-4 h-4" />}
             label="Analytics"
           />
           <TabButton
+            id="dashboard-tab-logistics"
+            controls="dashboard-panel-logistics"
+            tabIndex={activeTab === 'logistics' ? 0 : -1}
             active={activeTab === 'logistics'}
             onClick={() => setTab('logistics')}
             icon={<Truck className="w-4 h-4" />}
@@ -152,32 +185,39 @@ export default function Dashboard() {
           <div className="bg-critical/10 text-critical border border-critical/20 p-4 rounded-xl flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 mt-0.5" />
             <p className="font-body text-body">{error.message || 'Failed to load statistics'}</p>
+            <button type="button" onClick={() => void mutate()} className="ml-auto min-h-11 px-3 rounded-lg border border-critical/30 font-semibold text-sm shrink-0">
+              Retry
+            </button>
           </div>
         )}
 
-        {!isLoading && !error && (
+        {!isLoading && (
           <>
             {activeTab === 'overview' && stats && (
-              <DashboardOverviewTab
-                stats={stats}
-                trendData={trendData}
-                isDailyTrend={isDailyTrend}
-                totalParcels={totalParcels}
-              />
+              <div role="tabpanel" id="dashboard-panel-overview" aria-labelledby="dashboard-tab-overview" tabIndex={0}>
+                <DashboardOverviewTab
+                  stats={stats}
+                  trendData={trendData}
+                  isDailyTrend={isDailyTrend}
+                  totalParcels={totalParcels}
+                />
+              </div>
             )}
 
-            {activeTab === 'orders' && <DashboardOrdersTab />}
+            {activeTab === 'orders' && (<div role="tabpanel" id="dashboard-panel-orders" aria-labelledby="dashboard-tab-orders" tabIndex={0}><DashboardOrdersTab /></div>)}
 
             {activeTab === 'analytics' && stats && (
-              <DashboardAnalyticsTab
-                stats={stats}
-                trendData={trendData}
-                isDailyTrend={isDailyTrend}
-                totalParcels={totalParcels}
-              />
+              <div role="tabpanel" id="dashboard-panel-analytics" aria-labelledby="dashboard-tab-analytics" tabIndex={0}>
+                <DashboardAnalyticsTab
+                  stats={stats}
+                  trendData={trendData}
+                  isDailyTrend={isDailyTrend}
+                  totalParcels={totalParcels}
+                />
+              </div>
             )}
 
-            {activeTab === 'logistics' && <DashboardLogisticsTab />}
+            {activeTab === 'logistics' && (<div role="tabpanel" id="dashboard-panel-logistics" aria-labelledby="dashboard-tab-logistics" tabIndex={0}><DashboardLogisticsTab /></div>)}
           </>
         )}
       </main>
@@ -190,17 +230,26 @@ function TabButton({
   onClick,
   icon,
   label,
+  id,
+  controls,
+  tabIndex,
 }: {
   active: boolean;
   onClick: () => void;
   icon: React.ReactNode;
   label: string;
+  id?: string;
+  controls?: string;
+  tabIndex?: number;
 }) {
   return (
     <button
       type="button"
+      id={id}
       role="tab"
       aria-selected={active}
+      aria-controls={controls}
+      tabIndex={tabIndex}
       onClick={onClick}
       className={`px-4 py-3 rounded-t-xl text-xs font-semibold flex items-center gap-2 border-b-2 transition-all cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
         active

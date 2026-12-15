@@ -121,6 +121,8 @@ export default function Login() {
               <label htmlFor="email" className="block font-metadata text-metadata text-secondary uppercase tracking-wider mb-1.5">Email address</label>
               <input
                 id="email"
+                aria-invalid={Boolean(fieldErrors.email)}
+                aria-describedby={fieldErrors.email ? 'email-error' : undefined}
                 type="email"
                 autoComplete="email"
                 autoFocus
@@ -131,7 +133,7 @@ export default function Login() {
                 onChange={(e) => { setEmail(e.target.value); setFieldErrors((f) => ({ ...f, email: undefined })); }}
                 className={inputClass(Boolean(fieldErrors.email))}
               />
-              {fieldErrors.email && <p className="text-critical text-xs mt-1.5 font-medium">{fieldErrors.email}</p>}
+              {fieldErrors.email && <p id="email-error" role="alert" className="text-critical text-xs mt-1.5 font-medium">{fieldErrors.email}</p>}
             </div>
 
             <div>
@@ -139,6 +141,8 @@ export default function Login() {
               <div className="relative">
                 <input
                   id="password"
+                  aria-invalid={Boolean(fieldErrors.password)}
+                  aria-describedby={fieldErrors.password ? 'password-error' : capsLock ? 'caps-lock-hint' : undefined}
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
                   placeholder="••••••••"
@@ -146,21 +150,23 @@ export default function Login() {
                   value={password}
                   disabled={isLoading}
                   onChange={(e) => { setPassword(e.target.value); setFieldErrors((f) => ({ ...f, password: undefined })); }}
+                  onKeyDown={(e) => setCapsLock(Boolean(e.getModifierState && e.getModifierState('CapsLock')))}
                   onKeyUp={(e) => setCapsLock(Boolean(e.getModifierState && e.getModifierState('CapsLock')))}
+                  onFocus={(e) => setCapsLock(Boolean((e.nativeEvent as unknown as KeyboardEvent).getModifierState && (e.nativeEvent as unknown as KeyboardEvent).getModifierState('CapsLock')))}
+                  onBlur={() => setCapsLock(false)}
                   className={`${inputClass(Boolean(fieldErrors.password))} pr-12`}
                 />
                 <button
                   type="button"
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
                   onClick={() => setShowPassword((s) => !s)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant hover:text-primary transition-colors p-1"
-                  tabIndex={-1}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 min-h-11 min-w-11 inline-flex items-center justify-center text-on-surface-variant hover:text-primary transition-colors p-2.5 rounded-lg"
                 >
                   {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
                 </button>
               </div>
-              {fieldErrors.password && <p className="text-critical text-xs mt-1.5 font-medium">{fieldErrors.password}</p>}
-              {capsLock && !fieldErrors.password && <p className="text-warning text-xs mt-1.5 font-medium">Caps Lock is on.</p>}
+              {fieldErrors.password && <p id="password-error" role="alert" className="text-critical text-xs mt-1.5 font-medium">{fieldErrors.password}</p>}
+              {capsLock && !fieldErrors.password && <p id="caps-lock-hint" aria-live="polite" className="text-warning text-xs mt-1.5 font-medium">Caps Lock is on.</p>}
             </div>
 
             <button

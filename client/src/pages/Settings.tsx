@@ -8,6 +8,7 @@ import { clearQueue } from '../utils/videoQueue';
 import { useAuth } from '../context/AuthContext';
 import { runDiagnostics, buildDiagnosticReport, DiagnosticLine } from '../utils/diagnostics';
 import { isAdminRole } from '../utils/roles';
+import { backdropClose, ConfirmDialog, useDialogBehavior } from '../components/ui';
 import { auth } from '../utils/firebase';
 
 const API_URL = getApiBaseUrl();
@@ -42,7 +43,7 @@ function DashboardMetric({ title, value, sub, icon, color = 'text-primary', to }
 
 function SectionHeader({ icon, title, description, action }: { icon: string; title: string; description?: string; action?: React.ReactNode }) {
   return (
-    <div className="p-5 border-b border-border-subtle bg-surface-container-lowest flex items-center justify-between gap-3">
+    <div className="p-5 border-b border-border-subtle bg-surface-container-lowest flex flex-wrap items-center justify-between gap-3">
       <div className="flex items-center gap-3">
         <div className="w-10 h-10 rounded-full bg-primary/10 flex items-center justify-center text-primary shrink-0">
           <span className="material-symbols-outlined">{icon}</span>
@@ -68,6 +69,9 @@ export default function Settings() {
   const { data: retentionData, error: retentionError, isLoading: retentionLoading, mutate: mutateRetention } = useSWR(`${API_URL}/api/admin/retention-policies`, fetcher, {
     refreshInterval: 30000
   });
+  const [wipeOpen, setWipeOpen] = useState(false);
+  const [wipeText, setWipeText] = useState('');
+  const wipePanelRef = useDialogBehavior(wipeOpen, () => { setWipeOpen(false); setWipeText(''); });
   const { data: purgePreview, mutate: mutatePurgePreview } = useSWR(
     isAdminUI ? `${API_URL}/api/admin/retention-purge/preview` : null,
     fetcher,
@@ -79,17 +83,12 @@ export default function Settings() {
       toast.error('Data wipe is restricted to admins.');
       return;
     }
-    if (!window.confirm('WARNING: You are about to permanently delete all scan records, videos, and order imports from the system. This cannot be undone.\n\nAre you sure you want to proceed?')) {
-      return;
-    }
-    
-    // Require user to type CONFIRM to prevent accidental clicks
-    const confirmation = window.prompt('Type WIPE to confirm deletion of all data:');
-    if (confirmation !== 'WIPE') {
-      toast.error('Data wipe cancelled.');
-      return;
-    }
+    setWipeOpen(true);
+  };
 
+  const doWipeData = async () => {
+    setWipeOpen(false);
+    setWipeText('');
     try {
       // Clear the backend database
       const res = await authFetch(`${API_URL}/api/admin/clear-data`, {
@@ -112,6 +111,28 @@ export default function Settings() {
 
   return (
     <div className="flex-1 flex flex-col min-h-screen bg-surface-bg">
+      {wipeOpen && (
+        <div ref={wipePanelRef} tabIndex={-1} role="alertdialog" aria-modal="true" aria-labelledby="wipe-title" aria-describedby="wipe-desc" onMouseDown={backdropClose(() => { setWipeOpen(false); setWipeText(''); })} className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-black/60 overflow-y-auto">
+          <div className="w-full max-w-md rounded-2xl bg-surface-card border border-critical/30 shadow-2xl p-5 my-auto">
+            <h3 id="wipe-title" className="font-headline-2 text-headline-2 text-critical">Delete all system data?</h3>
+            <p id="wipe-desc" className="font-body-sm text-body-sm text-on-surface-variant mt-2">
+              This permanently deletes all scan records, videos, and order imports from the system. This cannot be undone. Type WIPE below to unlock the delete button.
+            </p>
+            <label htmlFor="wipe-confirm-text" className="block font-body-sm text-body-sm font-medium text-on-surface mt-4 mb-1">Type WIPE to confirm</label>
+            <input
+              id="wipe-confirm-text"
+              value={wipeText}
+              onChange={(e) => setWipeText(e.target.value)}
+              autoComplete="off"
+              className="w-full bg-surface-bg border border-border-heavy rounded-lg px-3 py-2 font-technical text-technical text-on-surface focus:outline-none focus:border-primary"
+            />
+            <div className="flex flex-wrap justify-end gap-2 mt-5">
+              <button type="button" onClick={() => { setWipeOpen(false); setWipeText(''); }} className="min-h-11 px-4 rounded-lg border border-border-subtle text-on-surface font-semibold text-sm hover:bg-surface-container-low cursor-pointer">Cancel</button>
+              <button type="button" disabled={wipeText !== 'WIPE'} onClick={() => void doWipeData()} className="min-h-11 px-4 rounded-lg bg-critical text-white font-semibold text-sm disabled:opacity-40 cursor-pointer">Delete everything</button>
+            </div>
+          </div>
+        </div>
+      )}
       <header className="bg-surface-container-lowest flex flex-wrap items-center justify-between gap-3 px-gutter py-3 min-h-[64px] border-b border-border-subtle shrink-0">
         <div>
           <h2 className="font-headline-1 text-headline-1 text-on-background">Settings</h2>
@@ -172,7 +193,7 @@ export default function Settings() {
                     </div>
                     <p className="font-metadata text-metadata text-secondary mt-2">Metadata-tracked share of cloud bytes</p>
                     {Number(data.storage?.firebase?.oversizedCount || 0) > 0 && (
-                      <p className="font-metadata text-metadata text-amber-800 mt-2 flex items-center gap-1.5">
+                      <p className="font-metadata text-metadata text-warning mt-2 flex items-center gap-1.5">
                         <span className="w-2 h-2 rounded-full bg-warning shrink-0" aria-hidden="true" />
                         {data.storage.firebase.oversizedCount} oversized file(s) &gt; 250 MB ({data.storage.firebase.oversizedFormatted})
                       </p>
@@ -273,6 +294,8 @@ function RetentionPolicies({
   const [scanningOversized, setScanningOversized] = useState(false);
   const [cleaningOversized, setCleaningOversized] = useState(false);
   const [oversizedReport, setOversizedReport] = useState<any | null>(null);
+  const [showPurgeConfirm, setShowPurgeConfirm] = useState(false);
+  const [showOversizedConfirm, setShowOversizedConfirm] = useState(false);
 
   const runRetentionPurgeNow = async () => {
     if (!canEdit || purging) return;
@@ -310,9 +333,6 @@ function RetentionPolicies({
 
   const cleanupOversizedNow = async () => {
     if (!canEdit || cleaningOversized) return;
-    if (!window.confirm('Delete all unheld videos larger than 250 MB from Firebase Storage and database? Held/disputed videos are kept.')) {
-      return;
-    }
     setCleaningOversized(true);
     try {
       const res = await authFetch(`${API_URL}/api/admin/oversized-videos/cleanup`, {
@@ -350,7 +370,7 @@ function RetentionPolicies({
             </button>
             <button
               type="button"
-              onClick={runRetentionPurgeNow}
+              onClick={() => setShowPurgeConfirm(true)}
               disabled={purging}
               className="px-3 py-1.5 bg-primary text-on-primary rounded-lg text-body-sm font-medium hover:opacity-90 disabled:opacity-50"
             >
@@ -385,7 +405,7 @@ function RetentionPolicies({
           {oversizedReport.oversizedFound > oversizedReport.keptHeldCount && oversizedReport.dryRun && (
             <button
               type="button"
-              onClick={cleanupOversizedNow}
+              onClick={() => setShowOversizedConfirm(true)}
               disabled={cleaningOversized}
               className="px-3 py-1.5 bg-error text-on-error rounded-lg text-body-sm font-medium hover:bg-error/90 disabled:opacity-50"
             >
@@ -395,7 +415,12 @@ function RetentionPolicies({
         </div>
       )}
       {isLoading && <div className="p-5 text-secondary">Loading retention policies...</div>}
-      {error && <div className="p-4 bg-error-container text-on-error-container">{error.message}</div>}
+      {error && (
+        <div className="p-4 bg-error-container text-on-error-container flex flex-wrap items-center gap-2">
+          <span>{error.message}</span>
+          <button type="button" onClick={onSaved} className="ml-auto min-h-11 px-3 rounded-lg border border-critical/30 font-semibold text-sm shrink-0">Retry</button>
+        </div>
+      )}
       {!isLoading && !error && (
         <div className="overflow-x-auto">
           <table className="w-full text-left min-w-[860px]">
@@ -420,6 +445,24 @@ function RetentionPolicies({
           </table>
         </div>
       )}
+      <ConfirmDialog
+        open={showPurgeConfirm}
+        destructive
+        title="Run auto-delete now?"
+        message={`Expired videos and sessions will be deleted immediately${purgePreview ? `: ${purgePreview.videos ?? 0} video(s), ${purgePreview.sessions ?? 0} session(s)` : ''}. Held and disputed videos are kept.`}
+        confirmLabel="Delete expired data"
+        onConfirm={() => { setShowPurgeConfirm(false); void runRetentionPurgeNow(); }}
+        onCancel={() => setShowPurgeConfirm(false)}
+      />
+      <ConfirmDialog
+        open={showOversizedConfirm}
+        destructive
+        title="Delete unheld oversized videos?"
+        message="All unheld videos larger than 250 MB will be deleted from Firebase Storage and the database. Held/disputed videos are kept."
+        confirmLabel="Delete oversized videos"
+        onConfirm={() => { setShowOversizedConfirm(false); void cleanupOversizedNow(); }}
+        onCancel={() => setShowOversizedConfirm(false)}
+      />
     </section>
   );
 }
@@ -463,6 +506,7 @@ function RetentionRow({ row, canEdit, onSaved }: { row: any; canEdit: boolean; o
       <td className="p-4 font-technical text-secondary">{row.videos || row.recordings || 0}</td>
       <td className="p-4">
         <input
+          aria-label={`Video retention days for ${row.marketplace}`}
           type="number"
           min="1"
           max="3650"
@@ -478,6 +522,7 @@ function RetentionRow({ row, canEdit, onSaved }: { row: any; canEdit: boolean; o
           type="number"
           min="1"
           max="3650"
+          aria-label={`Data retention days for ${row.marketplace}`}
           value={dataDays}
           onChange={(event) => setDataDays(event.target.value)}
           disabled={!canEdit}
@@ -529,7 +574,7 @@ function DiagnosticsLog() {
   }, [run]);
 
   React.useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    bottomRef.current?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'nearest' });
   }, [lines]);
 
   const copyLog = async () => {
@@ -592,7 +637,7 @@ function DiagnosticsLog() {
           </button>
         </div>
       </div>
-      <div className="bg-black/90 p-4 font-mono text-xs leading-5 overflow-y-auto max-h-96 whitespace-pre-wrap break-words">
+      <div className="bg-inverse-surface p-4 font-mono text-xs leading-5 overflow-y-auto max-h-96 whitespace-pre-wrap break-words">
         {lines.length === 0 && <div className="text-secondary">{running ? 'Running checks...' : 'No diagnostics yet.'}</div>}
         {lines.map((line, index) => (
           <div key={index} className={DIAG_LEVEL_CLASS[line.level]}>
@@ -701,10 +746,11 @@ function OMSGuruSettings() {
       {error && <div className="p-4 bg-error-container text-on-error-container">{error.message}</div>}
       <form onSubmit={save} className="p-5 grid grid-cols-1 md:grid-cols-3 gap-4">
         <div>
-          <label className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">
+          <label htmlFor="omg-token" className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">
             API token {data?.tokenMasked && <span className="text-secondary font-normal">(stored: {data.tokenMasked})</span>}
           </label>
           <input
+            id="omg-token"
             type="password"
             value={token}
             onChange={(e) => setToken(e.target.value)}
@@ -714,8 +760,9 @@ function OMSGuruSettings() {
           />
         </div>
         <div>
-          <label className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Client ID (Oms-Cid)</label>
+          <label htmlFor="omg-cid" className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Client ID (Oms-Cid)</label>
           <input
+            id="omg-cid"
             value={cid}
             onChange={(e) => setCid(e.target.value)}
             placeholder="e.g. 33299"
@@ -724,8 +771,9 @@ function OMSGuruSettings() {
           />
         </div>
         <div>
-          <label className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Warehouse ID</label>
+          <label htmlFor="omg-warehouse" className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">Warehouse ID</label>
           <input
+            id="omg-warehouse"
             value={warehouseId}
             onChange={(e) => setWarehouseId(e.target.value)}
             placeholder="e.g. 6688"
@@ -840,10 +888,11 @@ function AjioWfrSettings() {
       {error && <div className="p-4 bg-error-container text-on-error-container">{error.message}</div>}
       <form onSubmit={save} className="p-5 grid grid-cols-1 md:grid-cols-2 gap-4">
         <div>
-          <label className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">
+          <label htmlFor="ajio-alert-emails" className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">
             Alert email recipients (comma-separated)
           </label>
           <input
+            id="ajio-alert-emails"
             value={alertEmails}
             onChange={(e) => setAlertEmails(e.target.value)}
             placeholder="returnorders@vbexports.co.in"
@@ -854,10 +903,11 @@ function AjioWfrSettings() {
           </p>
         </div>
         <div>
-          <label className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">
+          <label htmlFor="ajio-resend-key" className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">
             Resend API Key {data?.resendApiKeyMasked && <span className="text-secondary font-normal">(stored: {data.resendApiKeyMasked})</span>}
           </label>
           <input
+            id="ajio-resend-key"
             type="password"
             value={resendApiKey}
             onChange={(e) => setResendApiKey(e.target.value)}

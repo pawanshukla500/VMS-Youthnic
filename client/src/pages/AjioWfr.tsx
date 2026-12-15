@@ -4,7 +4,7 @@ import useSWR, { mutate } from 'swr';
 import { authFetch } from '../utils/authFetch';
 import { getApiBaseUrl } from '../utils/apiBase';
 import toast from 'react-hot-toast';
-import { PageHeader, Card, CardHeader, StatusBadge, EmptyState } from '../components/ui';
+import { ConfirmDialog, PageHeader, Card, CardHeader, StatusBadge, EmptyState } from '../components/ui';
 
 const API_URL = getApiBaseUrl();
 
@@ -33,6 +33,8 @@ export default function AjioWfr() {
   const [runResult, setRunResult] = useState<any | null>(null);
   const [isRunning, setIsRunning] = useState(false);
   const [isRelinking, setIsRelinking] = useState(false);
+  const [showDisconnectConfirm, setShowDisconnectConfirm] = useState(false);
+  const [showRunConfirm, setShowRunConfirm] = useState(false);
 
   const relinkVideos = async () => {
     setIsRelinking(true);
@@ -89,7 +91,6 @@ export default function AjioWfr() {
   };
 
   const disconnectGmail = async () => {
-    if (!window.confirm('Disconnect Gmail? The daily job will stop until you reconnect.')) return;
     try {
       const res = await authFetch(`${API_URL}/api/admin/ajio-gmail/disconnect`, { method: 'POST' });
       if (!res.ok) throw new Error('Gmail disconnect failed');
@@ -105,7 +106,6 @@ export default function AjioWfr() {
   const total = Object.values(summary).reduce((sum: number, n: any) => sum + (Number(n) || 0), 0);
 
   const runJob = async (dryRun: boolean) => {
-    if (!dryRun && !window.confirm('Run the Ajio job live? Matched videos will upload to Drive and replies will be sent.')) return;
     setIsRunning(true);
     setRunResult(null);
     try {
@@ -159,7 +159,7 @@ export default function AjioWfr() {
                   </button>
                 ) : (
                   <button
-                    onClick={() => void disconnectGmail()}
+                    onClick={() => setShowDisconnectConfirm(true)}
                     className="bg-surface-container text-on-surface px-4 py-2 rounded-lg font-medium text-sm flex items-center gap-2 border border-border-subtle hover:bg-surface-container-high transition-colors"
                   >
                     <span className="material-symbols-outlined text-sm">link_off</span>
@@ -200,7 +200,7 @@ export default function AjioWfr() {
               {isRunning ? 'Running…' : 'Dry run'}
             </button>
             <button
-              onClick={() => void runJob(false)}
+              onClick={() => setShowRunConfirm(true)}
               disabled={isRunning}
               className="bg-primary text-on-primary px-4 py-2 rounded-lg font-medium text-sm flex items-center gap-2 hover:bg-primary/90 transition-colors disabled:opacity-50"
             >
@@ -300,6 +300,7 @@ export default function AjioWfr() {
               description="Each Ajio mail with its match, video, and reply status"
               action={
                 <select
+                  aria-label="Filter requests by status"
                   value={statusFilter}
                   onChange={(e) => setStatusFilter(e.target.value)}
                   className="bg-surface-container-lowest border border-border-subtle rounded-lg px-2 py-1.5 text-sm text-on-surface focus:ring-2 focus:ring-primary focus:outline-none"
@@ -372,6 +373,24 @@ export default function AjioWfr() {
           </Card>
         )}
       </main>
+    <ConfirmDialog
+        open={showDisconnectConfirm}
+        destructive
+        title="Disconnect Gmail?"
+        message="The daily Ajio job will stop until you reconnect."
+        confirmLabel="Disconnect Gmail"
+        onConfirm={() => { setShowDisconnectConfirm(false); void disconnectGmail(); }}
+        onCancel={() => setShowDisconnectConfirm(false)}
+      />
+      <ConfirmDialog
+        open={showRunConfirm}
+        destructive
+        title="Run the Ajio job live?"
+        message="Matched videos will upload to Drive and CCTV replies will be sent."
+        confirmLabel="Run job live"
+        onConfirm={() => { setShowRunConfirm(false); void runJob(false); }}
+        onCancel={() => setShowRunConfirm(false)}
+      />
     </div>
   );
 }

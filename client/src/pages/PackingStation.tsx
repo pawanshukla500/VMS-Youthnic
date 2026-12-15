@@ -19,7 +19,7 @@ import { VIDEO_BITRATE_BPS, MIN_RECORDING_HEIGHT, pickRecordingBitrate } from '.
 import { MAX_RECORDING_SIZE_BYTES, MAX_RECORDING_SIZE_MB, RecordingSizeMonitor } from '../utils/recordingSizeLimit';
 import toast from 'react-hot-toast';
 import { useNavigate } from 'react-router-dom';
-import { SafeImage } from '../components/ui';
+import { SafeImage, ConfirmDialog } from '../components/ui';
 import { MultiItemAlert } from '../components/MultiItemAlert';
 import { WrongScanAlert, WRONG_SCAN_ALERT_MS } from '../components/WrongScanAlert';
 import { MULTI_ITEM_ALERT_MS, multiItemHeadline, summarizeParcel } from '../utils/multiItem';
@@ -272,6 +272,8 @@ export default function PackingStation() {
       const target = e.target as HTMLElement | null;
       const typing = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
       if (typing) return;
+      if (target?.closest?.('[role="alertdialog"]')) return;
+      if (target?.tagName === 'BUTTON' && e.key === ' ') return;
       if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         focusScanInput();
       }
@@ -942,6 +944,9 @@ export default function PackingStation() {
     }
   };
 
+  const [multiPaused, setMultiPaused] = useState(false);
+  const [showRestartConfirm, setShowRestartConfirm] = useState(false);
+
   // Multi-item parcel: pop-up with every SKU + photo + count for a few
   // seconds the moment its lines are known (wrong / short packing guard).
   const parcelTrackingId = parcelCtx?.trackingId || null;
@@ -953,18 +958,30 @@ export default function PackingStation() {
     playMultiItemChime();
   }, [parcelTrackingId, parcelSummary.isMulti]);
 
+  const multiDurationMs = Math.min(
+    MULTI_ITEM_ALERT_MS + Math.max(0, parcelSummary.groups.length - 1) * 1500,
+    9000,
+  );
+
   useEffect(() => {
     if (!multiAlertFor) return;
-    const timer = setTimeout(() => setMultiAlertFor(null), MULTI_ITEM_ALERT_MS);
+    // Hover/focus pauses the countdown so a long SKU list stays readable.
+    const timer = multiPaused ? null : setTimeout(() => setMultiAlertFor(null), multiDurationMs);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setMultiAlertFor(null);
     };
     window.addEventListener('keydown', onKey);
     return () => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       window.removeEventListener('keydown', onKey);
     };
-  }, [multiAlertFor]);
+  }, [multiAlertFor, multiPaused, multiDurationMs]);
+
+  // A wrong/short scan owns the screen: drop the multi-item pop-up rather
+  // than letting its timer expire unseen behind the other alert.
+  useEffect(() => {
+    if (wrongScan || pendingScanConfirm) setMultiAlertFor(null);
+  }, [wrongScan, pendingScanConfirm]);
 
   // Scan success chirp (recording started, next parcel ready).
 
@@ -1077,10 +1094,14 @@ export default function PackingStation() {
   };
 
   const handleRestartStation = async () => {
-    if (isRecording && !window.confirm('Stop the current recording and restart the packing station camera?')) {
+    if (isRecording) {
+      setShowRestartConfirm(true);
       return;
     }
+    await doRestartStation();
+  };
 
+  const doRestartStation = async () => {
     try {
       await stopRecording();
       streamRef.current = null;
@@ -1205,8 +1226,8 @@ export default function PackingStation() {
 
   if (health && !health.ready) {
       return (
-        <div className="flex-1 flex items-center justify-center bg-surface-bg min-h-screen">
-          <div className="bg-surface-card p-8 rounded-xl border border-critical/20 max-w-md w-full shadow-lg">
+        <div className="flex-1 flex items-center justify-center bg-surface-bg min-h-screen p-4">
+          <div className="bg-surface-card p-8 rounded-xl border border-critical/20 max-w-md w-full shadow-lg max-h-[calc(100dvh-2rem)] overflow-y-auto">
             <h2 className="text-2xl font-bold text-critical mb-4 flex items-center gap-2">
               <span className="material-symbols-outlined">error</span>
               Packing Station Not Ready
@@ -1225,6 +1246,9 @@ export default function PackingStation() {
                 <span className={health.storage ? "text-success" : "text-critical"}>{health.storage ? "Ready" : "Missing"}</span>
               </div>
             </div>
+            <button type="button" onClick={() => window.location.reload()} className="w-full min-h-11 mb-4 px-4 rounded-lg bg-primary text-on-primary font-semibold text-sm">
+              Retry checks
+            </button>
             {!health.mp4 && (
               <p className="text-body-sm text-on-surface-variant bg-critical/5 p-4 rounded-lg">
                 MP4 recording is not supported by this browser.<br/><br/>
@@ -1253,6 +1277,15 @@ export default function PackingStation() {
           }}
         />
       )}
+      <ConfirmDialog
+        open={showRestartConfirm}
+        destructive
+        title="Restart the station camera?"
+        message="The current recording will stop and the camera will restart."
+        confirmLabel="Restart camera"
+        onConfirm={() => { setShowRestartConfirm(false); void doRestartStation(); }}
+        onCancel={() => { setShowRestartConfirm(false); focusScanInput(); }}
+      />
       {wrongScan && (
         <WrongScanAlert
           key={wrongScan.at}
@@ -1264,15 +1297,17 @@ export default function PackingStation() {
           }}
         />
       )}
-      {multiAlertFor && multiAlertFor === trackingId && parcelSummary.isMulti && (
+      {multiAlertFor && multiAlertFor === trackingId && parcelSummary.isMulti && !wrongScan && !pendingScanConfirm && (
         <MultiItemAlert
           summary={parcelSummary}
           trackingId={trackingId}
-          durationMs={MULTI_ITEM_ALERT_MS}
+          durationMs={multiDurationMs}
           onClose={() => {
             setMultiAlertFor(null);
             focusScanInput();
           }}
+          onPause={() => setMultiPaused(true)}
+          onResume={() => setMultiPaused(false)}
         />
       )}
       {/* TopNavBar */}
@@ -1346,7 +1381,7 @@ export default function PackingStation() {
               onClick={handleDesktopDownload}
               disabled={desktopDownloadBusy}
               title="Install the PVMS Packing desktop app — videos save to this PC and keep uploading in the background"
-              className="flex items-center gap-1.5 font-body-sm text-body-sm text-primary hover:opacity-80 transition-opacity disabled:opacity-40 disabled:cursor-wait"
+              className="flex items-center gap-1.5 min-h-11 px-2 rounded-lg font-body-sm text-body-sm text-primary hover:opacity-80 transition-opacity disabled:opacity-40 disabled:cursor-wait"
             >
               <span className={`material-symbols-outlined text-body-sm ${desktopDownloadBusy ? 'animate-spin' : ''}`}>
                 {desktopDownloadBusy ? 'progress_activity' : 'download'}
@@ -1362,7 +1397,7 @@ export default function PackingStation() {
                 title="System health"
                 aria-label="System health"
                 onClick={() => navigate('/system-health')}
-                className="text-on-surface-variant hover:text-primary transition-colors"
+                className="min-h-11 min-w-11 inline-flex items-center justify-center text-on-surface-variant hover:text-primary transition-colors"
               >
                 <span className="material-symbols-outlined">notifications</span>
               </button>
@@ -1371,7 +1406,7 @@ export default function PackingStation() {
                 title="Admin settings"
                 aria-label="Admin settings"
                 onClick={() => navigate('/settings')}
-                className="text-on-surface-variant hover:text-primary transition-colors"
+                className="min-h-11 min-w-11 inline-flex items-center justify-center text-on-surface-variant hover:text-primary transition-colors"
               >
                 <span className="material-symbols-outlined">account_circle</span>
               </button>
@@ -1439,16 +1474,17 @@ export default function PackingStation() {
             <div className="flex-1">
               <div className="flex items-center justify-between gap-3 mb-2.5">
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-bold uppercase tracking-wider bg-surface-container-high text-on-surface-variant border border-outline-variant">
+                  <label htmlFor="scan-input" className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-bold uppercase tracking-wider bg-surface-container-high text-on-surface-variant border border-outline-variant cursor-text">
                     <span className="material-symbols-outlined text-sm">barcode_scanner</span>
                     SCAN COURIER AWB / TRACKING ID
-                  </span>
+                  </label>
                 </div>
 
               </div>
 
               <div className="relative">
                 <input
+                  id="scan-input"
                   className="w-full rounded-lg p-4 font-technical text-headline-1 transition-all duration-200 focus:outline-none bg-surface-container border border-outline-variant text-on-surface placeholder:text-on-surface-variant/40 focus:ring-2 focus:ring-primary"
                   placeholder="Scan parcel to start recording..."
 
@@ -1634,7 +1670,7 @@ export default function PackingStation() {
                                       return next;
                                     });
                                   }}
-                                  title={verified ? 'Tap to unmark' : 'Tap when packed'}
+                                  title={verified ? 'Tap to unmark' : 'Tap when packed'} aria-pressed={verified} aria-label={`${verified ? 'Unmark' : 'Mark packed'}: ${item.title || item.sku} x${item.quantity}`}
                                   className={`rounded-lg border bg-surface-bg overflow-hidden text-left transition-all ${verified ? 'border-success/50 ring-1 ring-success/40' : 'border-border-subtle hover:border-primary/40'}`}
                                 >
                                   <div className="aspect-square flex items-center justify-center bg-surface-container overflow-hidden relative">
@@ -1663,7 +1699,7 @@ export default function PackingStation() {
                                        {item.subOrderId || item.channelOrderId || item.sku}
                                     </p>
                                     {item.imageMatch === 'style' && (
-                                      <p className="font-metadata text-[10px] text-amber-800 truncate" title="No photo for this exact SKU yet">Photo: other size</p>
+                                      <p className="font-metadata text-[10px] text-warning truncate" title="No photo for this exact SKU yet">Photo: other size</p>
                                     )}
                                   </div>
                                 </button>

@@ -1,7 +1,7 @@
 // Shared UI primitives: one visual language for every page.
 // Pages must compose these instead of inventing their own cards/badges.
 // Theme tokens come from tailwind.config.js (surface-*, on-*, primary…).
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 
 export function PageHeader({ title, description, actions }: { title: string; description?: string; actions?: React.ReactNode }) {
   return (
@@ -159,5 +159,139 @@ export function SafeImage({
       className={className}
       onError={() => setFailed(true)}
     />
+  );
+}
+
+// Shared dialog behavior for every modal/drawer in the app: Escape closes,
+// Tab is trapped inside the panel, the first control is focused on open,
+// focus returns to the triggering element on close, and the page behind
+// the backdrop cannot scroll. Wire-up per modal: ref={panelRef}
+// tabIndex={-1} on the panel plus a backdrop self-click handler. Modeled
+// on the hand-rolled trap in ScanMatchAlert.
+const DIALOG_FOCUSABLE =
+  'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+export function useDialogBehavior(open: boolean, onClose: () => void) {
+  const panelRef = useRef<any>(null);
+  const restoreRef = useRef<HTMLElement | null>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  useEffect(() => {
+    if (!open) return;
+    restoreRef.current = document.activeElement as HTMLElement | null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const panel = panelRef.current as HTMLElement | null;
+    const focusables = panel
+      ? Array.from(panel.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE))
+      : [];
+    (focusables[0] ?? panel)?.focus();
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (e.key !== 'Tab' || !panel) return;
+      const items = Array.from(panel.querySelectorAll<HTMLElement>(DIALOG_FOCUSABLE));
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = prevOverflow;
+      restoreRef.current?.focus?.();
+    };
+  }, [open]);
+
+  return panelRef;
+}
+
+// Backdrop click-to-close that ignores clicks originating inside the panel.
+export function backdropClose(onClose: () => void) {
+  return (e: React.MouseEvent) => {
+    if (e.target === e.currentTarget) onClose();
+  };
+}
+
+// In-app replacement for window.confirm/alert: labelled alertdialog,
+// Cancel first in the tab order (so it receives initial focus), Esc and
+// backdrop cancel, focus returns to the trigger on close.
+export function ConfirmDialog({
+  open,
+  title,
+  message,
+  confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
+  destructive = false,
+  onConfirm,
+  onCancel,
+}: {
+  open: boolean;
+  title: string;
+  message: React.ReactNode;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  destructive?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  const panelRef = useDialogBehavior(open, onCancel);
+  const titleId = useId();
+  const messageId = useId();
+  const handleConfirm = useCallback(() => {
+    onConfirm();
+  }, [onConfirm]);
+
+  if (!open) return null;
+  return (
+    <div
+      className="fixed inset-0 z-[90] flex items-center justify-center p-4 bg-black/60 overflow-y-auto"
+      onMouseDown={backdropClose(onCancel)}
+    >
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={messageId}
+        className="w-full max-w-md rounded-2xl bg-surface-card border border-border-subtle shadow-2xl p-5 my-auto"
+      >
+        <h3 id={titleId} className="font-headline-2 text-headline-2 text-on-surface">{title}</h3>
+        <div id={messageId} className="font-body-sm text-body-sm text-on-surface-variant mt-2">{message}</div>
+        <div className="flex flex-wrap justify-end gap-2 mt-5">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="min-h-11 px-4 rounded-lg border border-border-subtle text-on-surface font-semibold text-sm hover:bg-surface-container-low cursor-pointer"
+          >
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            onClick={handleConfirm}
+            className={`min-h-11 px-4 rounded-lg font-semibold text-sm cursor-pointer ${
+              destructive ? 'bg-critical text-white' : 'bg-primary text-white'
+            }`}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }

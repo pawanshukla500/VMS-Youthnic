@@ -3,6 +3,7 @@ import useSWR from 'swr';
 import { authFetch } from '../utils/authFetch';
 import { getApiBaseUrl } from '../utils/apiBase';
 import toast from 'react-hot-toast';
+import { backdropClose, ConfirmDialog, useDialogBehavior } from '../components/ui';
 
 const fetcher = async (url: string) => {
   const res = await authFetch(url);
@@ -40,6 +41,10 @@ export default function VideoLibrary() {
   const [isExportBusy, setIsExportBusy] = useState(false);
   const [exportFrom, setExportFrom] = useState(defaultExportFrom);
   const [exportTo, setExportTo] = useState(defaultExportTo);
+  const closeDrawer = () => { setSelectedVideo(null); setVideoUrl(null); };
+  const exportPanelRef = useDialogBehavior(isExporting, () => setIsExporting(false));
+  const drawerPanelRef = useDialogBehavior(Boolean(selectedVideo), closeDrawer);
+  const [confirmAction, setConfirmAction] = useState<null | 'revoke' | 'delete'>(null);
 
   const API_URL = getApiBaseUrl();
   
@@ -180,7 +185,7 @@ export default function VideoLibrary() {
         await navigator.clipboard.writeText(body.url);
         toast.success('Public link copied — anyone with this link can watch this video (no login)');
       } catch {
-        window.prompt('Copy public video link:', body.url);
+        toast('Public link ready — copy it from the box below', { duration: 6000 });
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Could not create link');
@@ -191,7 +196,6 @@ export default function VideoLibrary() {
 
   const handleRevokeLink = async () => {
     if (!selectedVideo?.id) return;
-    if (!window.confirm('Turn off the public link? Anyone who has it will no longer be able to watch this video.')) return;
     setShareBusy(true);
     try {
       const res = await authFetch(`${API_URL}/api/videos/${selectedVideo.id}/share`, { method: 'DELETE' });
@@ -240,7 +244,6 @@ export default function VideoLibrary() {
 
   const handleDeleteVideo = async () => {
     if (!selectedVideo) return;
-    if (!window.confirm('Are you sure you want to delete this video permanently?')) return;
 
     try {
       const res = await authFetch(`${API_URL}/api/videos/${selectedVideo.id}`, {
@@ -277,20 +280,21 @@ export default function VideoLibrary() {
       </header>
 
       {isExporting && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-surface-card border border-border-subtle rounded-2xl shadow-lg w-full max-w-md">
+        <div ref={exportPanelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="export-report-title" onMouseDown={backdropClose(() => setIsExporting(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 overflow-y-auto">
+          <div className="bg-surface-card border border-border-subtle rounded-2xl shadow-lg w-full max-w-md my-auto">
             <div className="flex items-center gap-3 p-5 border-b border-border-subtle">
               <span className="material-symbols-outlined text-primary">download</span>
               <div>
-                <h3 className="font-headline-2 text-headline-2 text-on-surface">Export Report</h3>
+                <h3 id="export-report-title" className="font-headline-2 text-headline-2 text-on-surface">Export Report</h3>
                 <p className="font-body-sm text-body-sm text-secondary">Excel (.xlsx) — uses the current search and filters.</p>
               </div>
             </div>
             <div className="p-5 flex flex-col gap-4">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">From date</label>
+                  <label htmlFor="export-from" className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">From date</label>
                   <input
+                    id="export-from"
                     type="date"
                     value={exportFrom}
                     max={exportTo}
@@ -299,8 +303,9 @@ export default function VideoLibrary() {
                   />
                 </div>
                 <div>
-                  <label className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">To date</label>
+                  <label htmlFor="export-to" className="block font-body-sm text-body-sm font-medium text-on-surface mb-1">To date</label>
                   <input
+                    id="export-to"
                     type="date"
                     value={exportTo}
                     min={exportFrom}
@@ -342,7 +347,8 @@ export default function VideoLibrary() {
               <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant">search</span>
               <input 
                 type="text" 
-                placeholder="Search by Tracking ID, Order ID, Marketplace..." 
+                placeholder="Search by Tracking ID, Order ID, Marketplace..."
+                aria-label="Search videos" 
                 className="w-full bg-surface-bg border border-border-heavy rounded pl-10 pr-4 py-2 font-body-sm text-body-sm text-on-surface focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary placeholder:text-on-surface-variant" 
                 value={search}
                 onChange={e => { setSearch(e.target.value); setPage(1); }}
@@ -352,6 +358,7 @@ export default function VideoLibrary() {
           <div className="flex flex-wrap items-center gap-3">
             <div className="relative">
               <select
+                aria-label="Filter by marketplace"
                 value={marketplace}
                 onChange={e => { setMarketplace(e.target.value); setPage(1); }}
                 className="appearance-none bg-surface-bg border border-border-heavy rounded pl-4 pr-10 py-2 font-body-sm text-body-sm text-on-surface focus:outline-none focus:border-primary cursor-pointer hover:bg-surface-variant transition-colors"
@@ -364,7 +371,8 @@ export default function VideoLibrary() {
               <span className="material-symbols-outlined absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant pointer-events-none text-sm">expand_more</span>
             </div>
             <div className="relative">
-              <select 
+              <select
+                aria-label="Filter by station"
                 value={station}
                 onChange={e => { setStation(e.target.value); setPage(1); }}
                 className="appearance-none bg-surface-bg border border-border-heavy rounded pl-4 pr-10 py-2 font-body-sm text-body-sm text-on-surface focus:outline-none focus:border-primary cursor-pointer hover:bg-surface-variant transition-colors"
@@ -377,7 +385,8 @@ export default function VideoLibrary() {
               <span className="material-symbols-outlined absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant pointer-events-none text-sm">expand_more</span>
             </div>
             <div className="relative">
-              <select 
+              <select
+                aria-label="Filter by status"
                 value={reviewStatus}
                 onChange={e => { setReviewStatus(e.target.value); setPage(1); }}
                 className="appearance-none bg-surface-bg border border-border-heavy rounded pl-4 pr-10 py-2 font-body-sm text-body-sm text-on-surface focus:outline-none focus:border-primary cursor-pointer hover:bg-surface-variant transition-colors"
@@ -396,7 +405,7 @@ export default function VideoLibrary() {
 
         {/* Data Table */}
         {isLoading && (
-          <div className="flex-1 flex items-center justify-center bg-white/60 backdrop-blur-md rounded-xl border border-white/20 shadow-sm">
+          <div role="status" className="flex-1 flex items-center justify-center bg-surface-card/80 backdrop-blur-md rounded-xl border border-border-subtle shadow-sm">
             <span className="material-symbols-outlined animate-spin text-primary text-5xl">progress_activity</span>
           </div>
         )}
@@ -405,11 +414,12 @@ export default function VideoLibrary() {
           <div className="bg-error-container text-on-error-container p-4 rounded-lg flex items-start gap-3">
             <span className="material-symbols-outlined text-error">error</span>
             <p className="font-body-sm text-body-sm">{error.message || 'Error loading videos'}</p>
+            <button type="button" onClick={() => void mutate()} className="ml-auto min-h-11 px-3 rounded-lg border border-error/30 font-semibold text-sm shrink-0">Retry</button>
           </div>
         )}
 
         {!isLoading && !error && (
-          <div className="flex-1 bg-white/60 backdrop-blur-md rounded-xl border border-white/20 shadow-sm flex flex-col overflow-hidden animate-fade-in-up">
+          <div className="flex-1 bg-surface-card/80 backdrop-blur-md rounded-xl border border-border-subtle shadow-sm flex flex-col overflow-hidden animate-fade-in-up">
             <div className="flex-1 overflow-auto">
               <table className="w-full text-left border-collapse min-w-[1040px]">
               <thead className="sticky top-0 bg-surface-container-low z-10 shadow-sm">
@@ -439,10 +449,13 @@ export default function VideoLibrary() {
                   </tr>
                 ) : (
                   videos.map((video: any) => (
-                    <tr 
-                      key={video.id} 
-                      className="group border-b border-border-subtle/50 hover:bg-white/80 transition-colors cursor-pointer"
+                    <tr
+                      key={video.id}
+                      tabIndex={0}
+                      aria-label={`Open video ${video.tracking_id || video.id}`}
+                      className="group border-b border-border-subtle/50 hover:bg-surface-container-low transition-colors cursor-pointer"
                       onClick={() => setSelectedVideo(video)}
+                      onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); setSelectedVideo(video); } }}
                     >
                       <td className="p-4">
                         <div className="w-12 h-8 bg-surface-container-high rounded flex items-center justify-center overflow-hidden relative border border-border-heavy">
@@ -484,12 +497,12 @@ export default function VideoLibrary() {
                       <td className="p-4 text-right">
                         <button
                           type="button"
-                          title="Open details"
+                          title="Open details" aria-label="Open video details"
                           onClick={(event) => {
                             event.stopPropagation();
                             setSelectedVideo(video);
                           }}
-                          className="p-2 text-secondary hover:text-primary hover:bg-surface-variant rounded-full transition-colors"
+                          className="min-h-11 min-w-11 inline-flex items-center justify-center p-2.5 text-secondary hover:text-primary hover:bg-surface-variant rounded-full transition-colors"
                         >
                           <span className="material-symbols-outlined">more_vert</span>
                         </button>
@@ -507,17 +520,17 @@ export default function VideoLibrary() {
             </span>
             <div className="flex items-center gap-2">
               <button 
-                onClick={() => setPage(p => Math.max(1, p - 1))}
+                aria-label="Previous page" onClick={() => setPage(p => Math.max(1, p - 1))}
                 disabled={page === 1}
-                className="p-1.5 rounded border border-border-subtle text-secondary hover:bg-surface-variant disabled:opacity-50"
+                className="min-h-11 min-w-11 inline-flex items-center justify-center p-2.5 rounded border border-border-subtle text-secondary hover:bg-surface-variant disabled:opacity-50"
               >
                 <span className="material-symbols-outlined text-sm">chevron_left</span>
               </button>
               <span className="w-8 h-8 rounded bg-primary text-on-primary font-medium text-sm flex items-center justify-center" aria-current="page">{page}</span>
               <button 
-                onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+                aria-label="Next page" onClick={() => setPage(p => Math.min(totalPages, p + 1))}
                 disabled={page >= totalPages}
-                className="p-1.5 rounded border border-border-subtle text-secondary hover:bg-surface-variant disabled:opacity-50"
+                className="min-h-11 min-w-11 inline-flex items-center justify-center p-2.5 rounded border border-border-subtle text-secondary hover:bg-surface-variant disabled:opacity-50"
               >
                 <span className="material-symbols-outlined text-sm">chevron_right</span>
               </button>
@@ -528,18 +541,21 @@ export default function VideoLibrary() {
       </main>
 
       {/* Right Side In-Page Preview Drawer */}
-      <aside 
-        className={`fixed right-0 top-0 md:top-topbar-height h-screen md:h-[calc(100vh-64px)] w-[min(420px,calc(100vw-72px))] md:w-[420px] bg-surface-card border-l border-border-heavy shadow-2xl transition-transform duration-300 ease-in-out transform ${selectedVideo ? 'translate-x-0' : 'translate-x-full'} z-30 flex flex-col`}
+      <aside
+        ref={drawerPanelRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Video details"
+        className={`fixed right-0 top-0 md:top-topbar-height h-screen md:h-[calc(100vh-64px)] w-[min(420px,calc(100vw-72px))] md:w-[420px] bg-surface-card border-l border-border-heavy shadow-2xl transition-transform duration-300 ease-in-out transform motion-reduce:transition-none ${selectedVideo ? 'translate-x-0' : 'translate-x-full'} z-30 flex flex-col`}
       >
         {/* Drawer Header */}
         <div className="p-4 border-b border-border-subtle flex justify-between items-center bg-surface shrink-0">
           <h3 className="font-headline-2 text-headline-2 text-on-surface">Video Details</h3>
           <button 
-            className="p-1.5 rounded-full text-secondary hover:bg-surface-variant transition-colors"
-            onClick={() => {
-              setSelectedVideo(null);
-              setVideoUrl(null);
-            }}
+            className="min-h-11 min-w-11 inline-flex items-center justify-center p-2.5 rounded-full text-secondary hover:bg-surface-variant transition-colors"
+            aria-label="Close video details"
+            onClick={closeDrawer}
           >
             <span className="material-symbols-outlined">close</span>
           </button>
@@ -563,7 +579,7 @@ export default function VideoLibrary() {
                   fixed-ratio box and spill over the controls under it). */}
               <div className="p-2 border-t border-border-subtle bg-surface flex flex-wrap justify-between gap-2">
                 <button 
-                  onClick={handleDeleteVideo}
+                  onClick={() => setConfirmAction('delete')}
                   disabled={!selectedVideo}
                   className="px-3 py-1.5 bg-critical/10 text-critical rounded flex items-center gap-2 hover:bg-critical/20 transition-colors disabled:opacity-50 font-medium"
                 >
@@ -580,7 +596,7 @@ export default function VideoLibrary() {
                   </button>
                   {shareInfo?.active && (
                     <button
-                      onClick={handleRevokeLink}
+                      onClick={() => setConfirmAction('revoke')}
                       disabled={shareBusy}
                       title={`Public link is on${typeof shareInfo.viewCount === 'number' ? ` · opened ${shareInfo.viewCount} time(s)` : ''}`}
                       className="px-3 py-1.5 bg-warning/10 text-warning rounded flex items-center gap-2 hover:bg-warning/20 transition-colors disabled:opacity-50 font-medium"
@@ -687,6 +703,15 @@ export default function VideoLibrary() {
           </div>
         )}
       </aside>
+      <ConfirmDialog
+        open={confirmAction !== null}
+        destructive
+        title={confirmAction === 'delete' ? 'Delete this video permanently?' : 'Turn off the public link?'}
+        message={confirmAction === 'delete' ? 'The video file and its record will be deleted. This cannot be undone.' : 'Anyone who has the link will no longer be able to watch this video.'}
+        confirmLabel={confirmAction === 'delete' ? 'Delete video' : 'Turn off link'}
+        onConfirm={() => { const action = confirmAction; setConfirmAction(null); if (action === 'delete') void handleDeleteVideo(); else void handleRevokeLink(); }}
+        onCancel={() => setConfirmAction(null)}
+      />
     </div>
   );
 }

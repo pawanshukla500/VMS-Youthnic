@@ -15,24 +15,23 @@ export function WrongScanAlert({
 }) {
   return (
     <div
-      role="alertdialog"
-      aria-live="assertive"
+      role="alert"
       aria-labelledby="wrong-scan-title"
       aria-describedby="wrong-scan-reason"
-      className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/60"
+      className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/60 overflow-y-auto"
       onMouseDown={(e) => {
         e.preventDefault();
         onClose();
       }}
     >
-      <div className="w-full max-w-lg rounded-2xl bg-surface-card border-2 border-critical shadow-2xl overflow-hidden">
+      <div className="w-full max-w-lg rounded-2xl bg-surface-card border-2 border-critical shadow-2xl max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden my-auto">
         <div className="bg-critical text-white px-5 py-3 flex items-center gap-3">
           <span className="material-symbols-outlined text-[32px]" aria-hidden="true">block</span>
           <p id="wrong-scan-title" className="text-xl font-extrabold uppercase tracking-wide leading-tight">
             Wrong barcode scanned
           </p>
         </div>
-        <div className="p-5 space-y-3">
+        <div className="p-5 space-y-3 overflow-y-auto min-h-0">
           <p className="font-technical text-lg font-bold text-on-surface break-all bg-surface-container rounded-lg px-3 py-2">
             {code || '(empty)'}
           </p>
