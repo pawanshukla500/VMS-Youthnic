@@ -1,0 +1,75 @@
+name: Setup Forward Scan vms_reader Role
+
+on:
+  workflow_dispatch:
+
+jobs:
+  setup-reader:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare remote access
+        env:
+          HOSTINGER_SSH_KEY: ${{ secrets.HOSTINGER_SSH_KEY }}
+          HOSTINGER_PASSWORD: ${{ secrets.HOSTINGER_PASSWORD }}
+          HOSTINGER_HOST: ${{ secrets.HOSTINGER_HOST }}
+          HOSTINGER_PORT: ${{ secrets.HOSTINGER_PORT || 22 }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          if [ -n "$HOSTINGER_SSH_KEY" ]; then
+            printf '%s\n' "$HOSTINGER_SSH_KEY" > ~/.ssh/hostinger_key
+            chmod 600 ~/.ssh/hostinger_key
+          else
+            sudo apt-get update
+            sudo apt-get install -y sshpass
+          fi
+          ok=0
+          for i in {1..5}; do
+            ssh-keyscan -p "$HOSTINGER_PORT" "$HOSTINGER_HOST" >> ~/.ssh/known_hosts 2>/dev/null && { ok=1; break; }
+            sleep 5
+          done
+          [ "$ok" = "1" ] || { echo "::error::ssh-keyscan failed for $HOSTINGER_HOST"; exit 1; }
+
+      - name: Provision SELECT-only vms_reader role on Forward Scan Postgres
+        env:
+          HOSTINGER_SSH_KEY: ${{ secrets.HOSTINGER_SSH_KEY }}
+          HOSTINGER_PASSWORD: ${{ secrets.HOSTINGER_PASSWORD }}
+          HOSTINGER_HOST: ${{ secrets.HOSTINGER_HOST }}
+          HOSTINGER_USER: ${{ secrets.HOSTINGER_USER }}
+          HOSTINGER_PORT: ${{ secrets.HOSTINGER_PORT || 22 }}
+          VMS_READER_PASSWORD: ${{ secrets.VMS_READER_PASSWORD }}
+        run: |
+          set +x
+          if [ -z "$VMS_READER_PASSWORD" ]; then
+            echo "::error::VMS_READER_PASSWORD secret is empty"
+            exit 1
+          fi
+          ssh_cmd=(ssh -p "$HOSTINGER_PORT" -o BatchMode=yes -o ConnectTimeout=15)
+          scp_cmd=(scp -P "$HOSTINGER_PORT" -o BatchMode=yes -o ConnectTimeout=15)
+          if [ -n "$HOSTINGER_SSH_KEY" ]; then
+            ssh_cmd+=(-i ~/.ssh/hostinger_key)
+            scp_cmd+=(-i ~/.ssh/hostinger_key)
+          else
+            export SSHPASS="$HOSTINGER_PASSWORD"
+            ssh_cmd=(sshpass -e "${ssh_cmd[@]}")
+            scp_cmd=(sshpass -e "${scp_cmd[@]}")
+          fi
+
+          "${scp_cmd[@]}" .github/scripts/setup-vms-reader.js "${HOSTINGER_USER}@${HOSTINGER_HOST}:/tmp/setup-vms-reader.js"
+          printf '%s\n' "$VMS_READER_PASSWORD" | "${ssh_cmd[@]}" "${HOSTINGER_USER}@${HOSTINGER_HOST}" '
+            set -e
+            trap "rm -f /tmp/setup-vms-reader.js" EXIT
+            IFS= read -r VMS_READER_PASSWORD
+            fs_env=/opt/forward-scan/Forward-Scan/.env
+            if [ ! -r "$fs_env" ]; then
+              echo "ERROR: Cannot read $fs_env"
+              exit 1
+            fi
+            OWNER_URL=$(grep -E "^DATABASE_URL=" "$fs_env" | tail -n 1 | cut -d= -f2- | tr -d "\r")
+            export OWNER_URL VMS_READER_PASSWORD
+            cd /opt/pvms/app
+            docker compose -f docker-compose.hostinger.yml exec -T -e OWNER_URL -e VMS_READER_PASSWORD backend node - < /tmp/setup-vms-reader.js
+          '
