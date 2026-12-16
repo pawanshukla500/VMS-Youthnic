@@ -116,6 +116,14 @@ describe('Forward Scan source on this VPS', () => {
     expect(canUpgradeForwardScanToTls(PG, {})).toBe(true);
     expect(canUpgradeForwardScanToTls(PG, { DATA_SYNC_SSL_MODE: 'require' })).toBe(false);
   });
+
+  it('keeps server/.env.example credential-free while documenting Forward Scan TLS options', () => {
+    const envExample = readFileSync(join(__dirname, '..', '..', '.env.example'), 'utf8');
+    expect(envExample).toMatch(/^DATA_SYNC_DATABASE_URL=$/m);
+    expect(envExample).not.toMatch(/^DATA_SYNC_DATABASE_URL=postgresql:\/\//m);
+    expect(envExample).toContain('DATA_SYNC_SSL_MODE=require');
+    expect(envExample).toContain('DATA_SYNC_SSL_REJECT_UNAUTHORIZED=false');
+  });
 });
 
 describe('marketplaces copied from Forward Scan', () => {
