@@ -146,6 +146,8 @@ jobs:
           OMSGURU_WAREHOUSE_ID: ${{ secrets.OMSGURU_WAREHOUSE_ID }}
           FORWARD_SCAN_DATABASE_URL: ${{ secrets.FORWARD_SCAN_DATABASE_URL }}
           DATA_SYNC_DATABASE_URL: ${{ secrets.DATA_SYNC_DATABASE_URL }}
+          DATA_SYNC_SSL_MODE: ${{ secrets.DATA_SYNC_SSL_MODE || 'require' }}
+          DATA_SYNC_SSL_REJECT_UNAUTHORIZED: ${{ secrets.DATA_SYNC_SSL_REJECT_UNAUTHORIZED || 'false' }}
           SHOPIFY_DATABASE_URL: ${{ secrets.SHOPIFY_DATABASE_URL }}
           SHOPIFY_SSL_REJECT_UNAUTHORIZED: ${{ secrets.SHOPIFY_SSL_REJECT_UNAUTHORIZED || 'false' }}
           FORWARD_SCAN_RETENTION_DAYS: ${{ secrets.FORWARD_SCAN_RETENTION_DAYS }}
@@ -245,6 +247,8 @@ jobs:
             esac
             unset ds_url
           fi
+          if [ -n "$DATA_SYNC_SSL_MODE" ]; then printf 'DATA_SYNC_SSL_MODE=%s\n' "$DATA_SYNC_SSL_MODE" >> hostinger.env; fi
+          if [ -n "$DATA_SYNC_SSL_REJECT_UNAUTHORIZED" ]; then printf 'DATA_SYNC_SSL_REJECT_UNAUTHORIZED=%s\n' "$DATA_SYNC_SSL_REJECT_UNAUTHORIZED" >> hostinger.env; fi
           # Shopify order copy (read-only direct connection)
           if [ -n "$SHOPIFY_DATABASE_URL" ]; then
             shopify_url=$(printf '%s' "$SHOPIFY_DATABASE_URL" | tr -d '\r\n')

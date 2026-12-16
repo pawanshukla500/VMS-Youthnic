@@ -194,11 +194,12 @@ describe('upload queue persistence and tenant-scoped administration', () => {
     expect(() => encodeAdminQueueCursor({ createdAt: '2026-02-31 11:30:00+00', recordingId: UUID_A })).toThrow('Invalid admin queue cursor');
   });
 
-  it('claims retry commands only for the authenticated user and originating device', () => {
+  it('claims retry commands FIFO (oldest recorded_at first) only for the authenticated user and originating device', () => {
     const query = buildRetryCommandClaimQuery('org-id', 'user-id', UUID_B);
     expect(query.text).toContain('organization_id = $1');
     expect(query.text).toContain('operator_user_id = $2');
     expect(query.text).toContain('device_id = $3');
+    expect(query.text).toContain('ORDER BY recorded_at ASC, retry_requested_at ASC NULLS FIRST, recording_id ASC');
     expect(query.text).toContain('FOR UPDATE SKIP LOCKED');
     expect(query.values).toEqual(['org-id', 'user-id', UUID_B]);
   });
@@ -224,10 +225,17 @@ describe('upload queue persistence and tenant-scoped administration', () => {
     expect(ack.values).toEqual([UUID_A, 'org-id', 'user-id', UUID_B, 'accepted', null]);
   });
 
-  it('recovers stale delivered retry commands in auto-retry queries', () => {
+  it('recovers stale delivered retry commands and uses 2-minute auto-retry threshold in auto-retry queries', () => {
     const query = buildAutoRetryStuckQuery('org-id');
     expect(query.text).toContain("retry_command_status = 'delivered'");
     expect(query.text).toContain("retry_command_delivered_at < NOW() - INTERVAL '5 minutes'");
+    expect(query.text).toContain("last_attempt_at < NOW() - INTERVAL '2 minutes'");
+    const upsert = buildQueueStatusBatchUpsert(
+      [normalizeQueueSyncRequest({ deviceId: UUID_B, recordings: [validReport] })!.recordings[0]],
+      'user-id', 'org-id', UUID_B,
+    );
+    expect(upsert.text).toContain("video_upload_queue_status.retry_command_status = 'accepted'");
+    expect(upsert.text).toContain("THEN 'none'");
   });
 
   it('builds scoped stale-prune and admin queue clear queries safely', () => {

@@ -1,21 +1,15 @@
 export type UploadQueueStatus = 'pending' | 'uploading' | 'failed' | 'completed';
 
 const RETRY_DELAYS_MS = [
-  15_000,
+  10_000,
+  20_000,
   30_000,
   60_000,
   2 * 60_000,
-  5 * 60_000,
-  10 * 60_000,
-  20 * 60_000,
-  30 * 60_000,
-  60 * 60_000,
-  2 * 60 * 60_000,
-  4 * 60 * 60_000,
-  6 * 60 * 60_000,
 ] as const;
 
 export const MAX_RETRY_DELAY_MS = RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1];
+export const FIFO_HEAD_HOLD_RETRIES = 3;
 export const UPLOAD_LEASE_MS = 10 * 60_000;
 
 export interface UploadClaimState {
@@ -201,4 +195,81 @@ export function shouldAutoRetry(
   if (status === 'pending') return true;
   // Legacy failed rows have no persisted deadline and are eligible immediately.
   return !Number.isFinite(nextRetryAt) || Number(nextRetryAt) <= now;
+}
+
+export interface FifoCandidateRecord {
+  id?: string;
+  status: UploadQueueStatus | 'completed';
+  timestamp: number;
+  retryCount?: number;
+  nextRetryAt?: number;
+  uploadLeaseUntil?: number;
+  blob?: unknown;
+}
+
+export type FifoSelection<T extends FifoCandidateRecord> =
+  | { kind: 'ready'; record: T }
+  | { kind: 'wait'; waitMs: number; head: T }
+  | { kind: 'empty' };
+
+/**
+ * Select the next recording to upload on a strict FIFO (oldest-recorded-first) basis.
+ * Holds newer shipments behind the oldest active recording while it has an active upload
+ * lease or is in early transient backoff, and falls back only after FIFO_HEAD_HOLD_RETRIES
+ * or if a record has an unusable local blob.
+ */
+export function selectNextFifoRecord<T extends FifoCandidateRecord>(
+  oldestFirst: T[],
+  now = Date.now(),
+): FifoSelection<T> {
+  const usable = oldestFirst.filter((record) => {
+    if (record.status === 'completed') return false;
+    return !('blob' in record) || isUsableVideoBlob(record.blob);
+  });
+  if (usable.length === 0) return { kind: 'empty' };
+
+  const head = usable[0];
+  if (head.status === 'uploading') {
+    if (Number.isFinite(head.uploadLeaseUntil) && Number(head.uploadLeaseUntil) > now) {
+      return {
+        kind: 'wait',
+        waitMs: Math.min(30_000, Math.max(50, Number(head.uploadLeaseUntil) - now)),
+        head,
+      };
+    }
+    return { kind: 'ready', record: head };
+  }
+
+  if (shouldAutoRetry(head.status, head.retryCount || 0, head.nextRetryAt, now, head.uploadLeaseUntil)) {
+    return { kind: 'ready', record: head };
+  }
+
+  // Head is in retry backoff (nextRetryAt > now): hold strict FIFO during early transient retries
+  // so newer shipments do not leapfrog older shipments.
+  if ((head.retryCount || 0) < FIFO_HEAD_HOLD_RETRIES) {
+    return {
+      kind: 'wait',
+      waitMs: Math.max(50, Number(head.nextRetryAt) - now),
+      head,
+    };
+  }
+
+  for (let i = 1; i < usable.length; i += 1) {
+    const candidate = usable[i];
+    if (shouldAutoRetry(candidate.status, candidate.retryCount || 0, candidate.nextRetryAt, now, candidate.uploadLeaseUntil)) {
+      return { kind: 'ready', record: candidate };
+    }
+  }
+
+  let earliestNextRetry = Number(head.nextRetryAt);
+  for (let i = 1; i < usable.length; i += 1) {
+    const t = usable[i].nextRetryAt;
+    if (Number.isFinite(t) && (!Number.isFinite(earliestNextRetry) || Number(t) < earliestNextRetry)) {
+      earliestNextRetry = Number(t);
+    }
+  }
+  const waitMs = Number.isFinite(earliestNextRetry)
+    ? Math.max(50, earliestNextRetry - now)
+    : 15_000;
+  return { kind: 'wait', waitMs, head };
 }

@@ -235,6 +235,16 @@ export function buildQueueStatusBatchUpsert(
         THEN NULL
         ELSE video_upload_queue_status.upload_attempt_token
       END,
+      retry_command_status = CASE
+        WHEN video_upload_queue_status.retry_command_status = 'accepted'
+          AND EXCLUDED.status = 'failed'::varchar
+          AND (
+            EXCLUDED.retry_count > video_upload_queue_status.retry_count
+            OR video_upload_queue_status.status = 'uploading'::varchar
+          )
+        THEN 'none'
+        ELSE video_upload_queue_status.retry_command_status
+      END,
       last_seen_at = NOW(),
       updated_at = NOW()
     WHERE video_upload_queue_status.organization_id = EXCLUDED.organization_id
@@ -398,10 +408,10 @@ export function buildAutoRetryStuckQuery(
                OR retry_command_delivered_at < NOW() - INTERVAL '5 minutes'))
            OR (retry_command_status = 'accepted'
              AND (retry_command_completed_at IS NULL
-               OR retry_command_completed_at < NOW() - INTERVAL '5 minutes'))
+               OR retry_command_completed_at < NOW() - INTERVAL '2 minutes'))
          )
          AND (
-           (status = 'failed' AND ($2::uuid IS NOT NULL OR last_attempt_at IS NULL OR last_attempt_at < NOW() - INTERVAL '5 minutes'))
+           (status = 'failed' AND ($2::uuid IS NOT NULL OR last_attempt_at IS NULL OR last_attempt_at < NOW() - INTERVAL '2 minutes'))
            OR (status = 'uploading' AND last_seen_at < NOW() - INTERVAL '5 minutes')
            OR (status = 'pending' AND recorded_at < NOW() - INTERVAL '15 minutes')
          )
@@ -429,7 +439,7 @@ export function buildRetryCommandClaimQuery(
            AND (retry_command_status = 'requested'
              OR retry_command_delivered_at IS NULL
              OR retry_command_delivered_at < NOW() - INTERVAL '1 minute')
-         ORDER BY retry_requested_at ASC NULLS FIRST
+         ORDER BY recorded_at ASC, retry_requested_at ASC NULLS FIRST, recording_id ASC
          LIMIT 20
          FOR UPDATE SKIP LOCKED
        )

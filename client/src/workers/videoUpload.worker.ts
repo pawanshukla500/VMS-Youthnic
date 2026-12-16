@@ -1,7 +1,7 @@
 import { ref, uploadBytesResumable } from 'firebase/storage';
 import { storage, auth } from '../utils/firebase';
-import { getPendingRecordings, claimRecordingForUpload, updateRecordingOrganization, isRecordingUploadLeaseCurrent, releaseRecordingUploadClaim, updateRecordingProgress, deleteRecording, markRecordingFailed, forceRetryRecording, autoResumeFailedRecordings, VIDEO_BITRATE_BPS, sortOldestFirst } from '../utils/videoQueue';
-import { shouldAutoRetry } from '../utils/uploadRetryPolicy';
+import { getPendingRecordings, claimRecordingForUpload, updateRecordingOrganization, isRecordingUploadLeaseCurrent, releaseRecordingUploadClaim, updateRecordingProgress, updateRecordingStatus, deleteRecording, markRecordingFailed, forceRetryRecording, autoResumeFailedRecordings, VIDEO_BITRATE_BPS, sortOldestFirst } from '../utils/videoQueue';
+import { isUsableVideoBlob, selectNextFifoRecord } from '../utils/uploadRetryPolicy';
 import { createUploadAttemptToken } from '../utils/uploadDevice';
 import { advanceUploadIdentity, filterOwnedUploadRecords, filterUnscopedUserUploadRecords, isUploadAttemptCurrent, normalizeUploadWorkerIdentityPatch } from '../utils/uploadOwnership';
 import { waitForUploadTask } from '../utils/uploadStallGuard';
@@ -18,6 +18,29 @@ const lastQueueStatusSentAt = new Map<string, number>();
 const lastQueueStatusFingerprint = new Map<string, string>();
 let queueTelemetryRunning = false;
 let lastQueueTelemetryWarningAt = 0;
+let retryWakeTimer: ReturnType<typeof setTimeout> | null = null;
+let retryWakeAt = 0;
+
+function clearRetryWake() {
+  if (retryWakeTimer !== null) {
+    clearTimeout(retryWakeTimer);
+    retryWakeTimer = null;
+  }
+  retryWakeAt = 0;
+}
+
+function scheduleRetryWake(delayMs: number) {
+  const clampedMs = Math.max(250, Math.min(2 * 60_000, Math.ceil(delayMs)));
+  const targetAt = Date.now() + clampedMs;
+  if (retryWakeTimer !== null && retryWakeAt <= targetAt + 100) return;
+  clearRetryWake();
+  retryWakeAt = targetAt;
+  retryWakeTimer = setTimeout(() => {
+    retryWakeTimer = null;
+    retryWakeAt = 0;
+    if (navigator.onLine) processQueue();
+  }, clampedMs);
+}
 // Strict FIFO (1 upload at a time, oldest first) prevents head-of-line
 // starvation and upload-bandwidth contention on slow warehouse links.
 export const FIFO_CONCURRENCY_LIMIT = 1;
@@ -207,6 +230,7 @@ self.onmessage = async (e) => {
     processQueue();
     void syncQueueTelemetry();
   } else if (type === 'RESET_IDENTITY') {
+    clearRetryWake();
     updateWorkerIdentity({ orgId: '', userEmail: '' });
     activeUploadAttemptFences.clear();
     config.token = '';
@@ -392,6 +416,10 @@ async function drainQueue(heldExclusiveWebLock = false) {
     while (hasMore && navigator.onLine) {
       queueRequestedWhileRunning = false;
       if (!config.orgId || !config.userEmail) break;
+      if (!config.token) {
+        postMessage({ type: 'AUTH_REQUIRED', payload: { reason: 'missing-token' } });
+        break;
+      }
 
       // Auto-adopt any unscoped recordings for this user only if provably belonging to this tenant
       try {
@@ -426,16 +454,30 @@ async function drainQueue(heldExclusiveWebLock = false) {
       });
       const now = Date.now();
 
+      for (const rec of pending) {
+        if (!isUsableVideoBlob(rec.blob) && rec.status !== 'failed') {
+          await updateRecordingStatus(rec.id, 'failed', 'Local video file is missing or empty').catch(() => undefined);
+          rec.status = 'failed';
+        }
+      }
+
       // Oldest first (strict FIFO): guarantees packed / stuck shipments drain oldest-first.
       const byAge = sortOldestFirst(pending);
-      const toProcess = byAge.filter((record) =>
-        shouldAutoRetry(record.status, record.retryCount || 0, record.nextRetryAt, now, record.uploadLeaseUntil)
-      );
+      const selection = selectNextFifoRecord(byAge, now);
 
-      if (toProcess.length === 0) {
+      if (selection.kind === 'empty') {
+        clearRetryWake();
         hasMore = false;
         break;
       }
+      if (selection.kind === 'wait') {
+        scheduleRetryWake(selection.waitMs);
+        hasMore = false;
+        break;
+      }
+
+      clearRetryWake();
+      const toProcess = [selection.record];
 
       const activeUploads = new Set<Promise<void>>();
       const slotLimit = CONCURRENCY_LIMIT;
@@ -643,6 +685,9 @@ async function drainQueue(heldExclusiveWebLock = false) {
           if (!await deleteRecording(record.id, leaseGeneration)) return;
           lastQueueStatusSentAt.delete(record.id);
           lastQueueStatusFingerprint.delete(record.id);
+          // Now that upload connectivity/auth is proven healthy, clear any remaining
+          // backoff deadlines so the next oldest queued/failed recording retries immediately FIFO.
+          await autoResumeFailedRecordings(jobConfig.userEmail, jobConfig.orgId, { clearBackoff: true }).catch(() => 0);
           postMessage({ type: 'UPLOAD_SUCCESS', payload: { id: record.id, trackingId: record.trackingId } });
 
         } catch (err) {

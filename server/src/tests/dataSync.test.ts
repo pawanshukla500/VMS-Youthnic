@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { describeForwardScanSource, forwardScanSourceWarning, postgresSourceOptions, resolveDataSyncSource } from '../forwardScan/source';
+import { canUpgradeForwardScanToTls, describeForwardScanSource, forwardScanSourceWarning, forwardScanSslConfig, postgresSourceOptions, resolveDataSyncSource } from '../forwardScan/source';
 import { isExcludedMarketplace, isUncopiedTracking, marketplaceFromChannelLabel, parseExcludedMarketplaces } from '../forwardScan/mappers';
 
 const PG = 'postgresql://vms:secret%24pass@203.0.113.10:5433/forward_scan';
@@ -87,11 +87,34 @@ describe('Forward Scan source on this VPS', () => {
     expect(forwardScanSourceWarning(null)).toBeNull();
   });
 
-  it('compose no longer defaults to the SQLite file and lets the backend reach host.docker.internal', () => {
+  it('compose no longer defaults to the SQLite file, lets the backend reach host.docker.internal, and enables TLS for DATA_SYNC_DATABASE_URL', () => {
     const compose = readFileSync(join(__dirname, '..', '..', '..', 'docker-compose.hostinger.yml'), 'utf8');
     expect(compose).toContain('FORWARD_SCAN_DATABASE_URL: ${FORWARD_SCAN_DATABASE_URL:-}');
     expect(compose).not.toMatch(/FORWARD_SCAN_DATABASE_URL:-sqlite/);
     expect(compose).toContain('host.docker.internal:host-gateway');
+    expect(compose).toContain('DATA_SYNC_SSL_MODE: ${DATA_SYNC_SSL_MODE:-require}');
+    expect(compose).toContain('DATA_SYNC_SSL_REJECT_UNAUTHORIZED: ${DATA_SYNC_SSL_REJECT_UNAUTHORIZED:-false}');
+  });
+
+  it('configures Forward Scan PostgreSQL SSL from env and URL sslmode while preserving read-only options', () => {
+    expect(forwardScanSslConfig(PG, {})).toBeUndefined();
+    expect(forwardScanSslConfig(PG, { DATA_SYNC_SSL_MODE: 'require' })).toEqual({ rejectUnauthorized: false });
+    expect(forwardScanSslConfig(PG, { DATA_SYNC_SSL_MODE: 'require', DATA_SYNC_SSL_REJECT_UNAUTHORIZED: 'true' })).toEqual({
+      rejectUnauthorized: true,
+    });
+    expect(forwardScanSslConfig(PG, { DATA_SYNC_SSL_MODE: 'verify-full' })).toEqual({ rejectUnauthorized: true });
+    expect(forwardScanSslConfig(`${PG}?sslmode=disable`, { DATA_SYNC_SSL_MODE: 'require' })).toBe(false);
+    expect(forwardScanSslConfig(`${PG}?sslmode=require`, {})).toEqual({ rejectUnauthorized: false });
+
+    const opts = postgresSourceOptions(`${PG}?sslmode=require`, 'sync', { DATA_SYNC_SSL_MODE: 'require' });
+    expect(opts.ssl).toEqual({ rejectUnauthorized: false });
+    expect(opts.connectionString).not.toContain('sslmode=');
+    expect(opts.options).toContain('default_transaction_read_only=on');
+
+    const fallbackOpts = postgresSourceOptions(PG, 'scan', { DATA_SYNC_SSL_MODE: 'disable' }, { forceNoVerifySsl: true });
+    expect(fallbackOpts.ssl).toEqual({ rejectUnauthorized: false });
+    expect(canUpgradeForwardScanToTls(PG, {})).toBe(true);
+    expect(canUpgradeForwardScanToTls(PG, { DATA_SYNC_SSL_MODE: 'require' })).toBe(false);
   });
 });
 

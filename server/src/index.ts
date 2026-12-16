@@ -449,8 +449,8 @@ function scheduleStuckUploadsAutoRetry(): void {
 
   setTimeout(() => {
     void run();
-    setInterval(() => void run(), 5 * 60 * 1000);
-  }, 30_000);
+    setInterval(() => void run(), 60 * 1000);
+  }, 15_000);
 }
 
 // Nightly clean-up of the order copy at FORWARD_SCAN_PURGE_HOUR_IST (03:00
