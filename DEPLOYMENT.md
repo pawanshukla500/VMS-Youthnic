@@ -270,8 +270,9 @@ GRANT SELECT ON oms_orders, channels, sku_photos TO vms_reader;
 ```
 
 Then set the `DATA_SYNC_DATABASE_URL` secret to
-`postgresql://vms_reader:PASSWORD@HOST:5433/forward_scan?sslmode=disable`
-and redeploy VMS. Until then the Synced Orders card warns that the login is
+`postgresql://vms_reader:PASSWORD@HOST:5433/forward_scan?sslmode=require`
+and redeploy VMS (note: VMS defaults `DATA_SYNC_SSL_REJECT_UNAUTHORIZED=false`
+for self-signed Postgres certificates). Until then the Synced Orders card warns that the login is
 allowed to write (each copy checks `has_table_privilege`).
 
 **72-hour retention.** Copied orders are kept 72 h after their AWB date
