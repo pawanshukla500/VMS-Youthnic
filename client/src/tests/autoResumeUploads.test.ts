@@ -258,4 +258,25 @@ describe('autoResumeFailedRecordings', () => {
     expect(state.records[0].status).toBe('failed');
     expect(state.records[1].status).toBe('pending');
   });
+
+  it('clears backoff timers on failed rows when clearBackoff is true while preserving retryCount', async () => {
+    state.records = [
+      {
+        id: 'rec-waiting',
+        trackingId: 'TRK009',
+        packerId: 'packer@test.com',
+        organizationId: 'org-1',
+        status: 'failed',
+        retryCount: 4,
+        nextRetryAt: Date.now() + 90_000,
+        error: 'Temporary outage',
+      },
+    ];
+
+    const resumedCount = await autoResumeFailedRecordings('packer@test.com', 'org-1', { clearBackoff: true });
+    expect(resumedCount).toBe(1);
+    expect(state.records[0].status).toBe('pending');
+    expect(state.records[0].nextRetryAt).toBeUndefined();
+    expect(state.records[0].retryCount).toBe(4);
+  });
 });

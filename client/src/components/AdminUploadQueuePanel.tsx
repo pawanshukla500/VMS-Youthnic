@@ -341,7 +341,7 @@ export default function AdminUploadQueuePanel() {
         </div>
       </div>
       <p className="text-xs text-secondary mt-3">
-        Queue rows are reported by authenticated source browsers; telemetry contains metadata only and does not prove the local video bytes still exist. Retry commands run on the originating browser, which confirms whether its bytes are available.
+        Stuck uploads automatically retry FIFO (oldest recorded first) every 1–2 minutes while source devices are online; manual retry buttons below trigger an immediate nudge. Queue rows show authenticated browser telemetry only.
       </p>
       <ConfirmDialog
         open={pendingClear !== null}

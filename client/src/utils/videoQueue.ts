@@ -569,7 +569,7 @@ export async function reviveAllDead(): Promise<number> {
 export async function autoResumeFailedRecordings(
   userEmail?: string | null,
   organizationId?: string | null,
-  options?: { anyUser?: boolean; force?: boolean; recoverOrphanedActiveLeases?: boolean }
+  options?: { anyUser?: boolean; force?: boolean; clearBackoff?: boolean; recoverOrphanedActiveLeases?: boolean }
 ): Promise<number> {
   const db = await initDB();
   const tx = db.transaction('recordings', 'readwrite');
@@ -597,7 +597,12 @@ export async function autoResumeFailedRecordings(
       continue;
     }
 
-    const isFailed = record.status === 'failed' && (Boolean(options?.force) || !record.nextRetryAt || record.nextRetryAt <= now);
+    const isFailed = record.status === 'failed' && (
+      Boolean(options?.force)
+      || Boolean(options?.clearBackoff)
+      || !record.nextRetryAt
+      || record.nextRetryAt <= now
+    );
     const isStuckUploading = record.status === 'uploading' && (
       Boolean(options?.recoverOrphanedActiveLeases)
       || !record.uploadLeaseUntil

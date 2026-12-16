@@ -61,13 +61,17 @@ const NON_READ_SQL = new RegExp(
   'i'
 );
 const LOCKING_READ = /\bFOR\s+(NO\s+KEY\s+UPDATE|UPDATE|KEY\s+SHARE|SHARE)\b/i;
-const UNSUPPORTED_QUOTING = /\$(?!\d)|\bE'|U&/i;
+const UNSUPPORTED_RAW_QUOTING = /\bE'|U&/i;
+const DOLLAR_QUOTE_OR_TAG = /\$(?!\d)/;
 
 export function assertReadOnlySql(text: string): void {
   const raw = String(text || '');
+  // Strip standard '...' string literals before checking dollar-quotes/keywords so
+  // regex anchors like '\s*$' inside SQL string literals are not misread as $tag$.
   const sql = raw.replace(/'(?:[^']|'')*'/g, "''").trim();
   if (
-    UNSUPPORTED_QUOTING.test(raw)
+    UNSUPPORTED_RAW_QUOTING.test(raw)
+    || DOLLAR_QUOTE_OR_TAG.test(sql)
     || !/^SELECT\b/i.test(sql)
     || sql.includes(';')
     || /--|\/\*/.test(sql)

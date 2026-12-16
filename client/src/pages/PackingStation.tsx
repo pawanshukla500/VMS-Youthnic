@@ -492,8 +492,13 @@ export default function PackingStation() {
     window.addEventListener(DB_BLOCKED_EVENT, onDbBlocked);
     recoverCrashedRecordings().finally(() => {
       // Desktop app: re-import any disk-mirrored videos missing from browser
-      // storage, then drop disk copies of already-uploaded videos.
-      void reconcileDesktopMirror();
+      // storage, then drop disk copies of already-uploaded videos and kick FIFO uploads.
+      void reconcileDesktopMirror().then(({ restored }) => {
+        void updatePendingCount();
+        if (restored > 0) {
+          workerRef.current?.postMessage({ type: 'PROCESS_QUEUE', payload: { forceResume: true } });
+        }
+      }).catch(() => undefined);
     });
     return () => window.removeEventListener(DB_BLOCKED_EVENT, onDbBlocked);
   }, [currentUser?.email, organizationId, uploadIdentityScopeKey]);

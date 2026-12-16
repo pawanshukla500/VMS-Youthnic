@@ -14,7 +14,8 @@
 // Forward Scan runs SQLite in WAL mode, so readers never block its scanning
 // writes. Connections are opened per sync
 // run and closed right after (no long-lived read snapshot pins the WAL).
-import { Pool } from 'pg';
+import { Pool, type PoolConfig } from 'pg';
+import { isUnencryptedRejectedError, stripSslModeFromConnectionString } from '../db/poolConfig';
 import type { ForwardScanOrderRow, ForwardScanPhotoRow } from './mappers';
 
 export type ForwardScanSourceKind = 'sqlite' | 'postgres';
@@ -137,18 +138,92 @@ export function resolveDataSyncSource(env: Record<string, string | undefined>): 
 // shows up by name in pg_stat_activity.
 export type SourceProfile = 'sync' | 'scan';
 
-export function postgresSourceOptions(url: string, profile: SourceProfile = 'sync') {
+export interface ForwardScanPostgresOptions {
+  /** Override TLS mode to `{ rejectUnauthorized: false }` when pg_hba.conf rejects unencrypted connections. */
+  forceNoVerifySsl?: boolean;
+}
+
+/**
+ * Determine TLS settings for Forward Scan's read-only Postgres pool from `?sslmode=...`
+ * and `DATA_SYNC_SSL_*` environment variables.
+ */
+export function forwardScanSslConfig(
+  url: string,
+  env: Record<string, string | undefined> = process.env
+): PoolConfig['ssl'] | undefined {
+  let urlSslMode = '';
+  try {
+    urlSslMode = (new URL(url).searchParams.get('sslmode') || '').toLowerCase().trim();
+  } catch {
+    urlSslMode = '';
+  }
+
+  const envSslMode = (env.DATA_SYNC_SSL_MODE || '').toLowerCase().trim();
+  const mode = urlSslMode || envSslMode;
+  const rejectUnauthorizedEnv = (env.DATA_SYNC_SSL_REJECT_UNAUTHORIZED || '').toLowerCase().trim();
+  const ca = env.DATA_SYNC_SSL_CA_CERT;
+
+  if (mode === 'disable' || mode === 'false') {
+    return false;
+  }
+
+  if (ca) {
+    return {
+      rejectUnauthorized: rejectUnauthorizedEnv !== 'false',
+      ca,
+    };
+  }
+
+  if (mode === 'verify-full' || mode === 'verify-ca') {
+    return {
+      rejectUnauthorized: rejectUnauthorizedEnv !== 'false',
+    };
+  }
+
+  if (mode === 'require' || mode === 'true' || mode === 'no-verify' || mode === 'allow' || mode === 'prefer') {
+    return {
+      rejectUnauthorized: rejectUnauthorizedEnv === 'true',
+    };
+  }
+
+  return undefined;
+}
+
+export function canUpgradeForwardScanToTls(
+  url: string,
+  env: Record<string, string | undefined> = process.env
+): boolean {
+  if (env.DATA_SYNC_SSL_CA_CERT) return false;
+  let urlSslMode = '';
+  try {
+    urlSslMode = (new URL(url).searchParams.get('sslmode') || '').toLowerCase().trim();
+  } catch {
+    urlSslMode = '';
+  }
+  const mode = urlSslMode || (env.DATA_SYNC_SSL_MODE || '').toLowerCase().trim();
+  return mode !== 'verify-full' && mode !== 'verify-ca' && mode !== 'require' && mode !== 'true';
+}
+
+export function postgresSourceOptions(
+  url: string,
+  profile: SourceProfile = 'sync',
+  env: Record<string, string | undefined> = process.env,
+  options?: ForwardScanPostgresOptions
+): PoolConfig & { query_timeout: number } {
   // Scan-time lookups sit inside a packer's request: give up fast.
   const scan = profile === 'scan';
   const statementMs = scan ? 2_000 : 30_000;
+  const ssl = options?.forceNoVerifySsl ? { rejectUnauthorized: false } : forwardScanSslConfig(url, env);
+  const connectionString = ssl !== undefined ? stripSslModeFromConnectionString(url) : url;
   return {
-    connectionString: url,
+    connectionString,
     max: 2,
     idleTimeoutMillis: 10_000,
     connectionTimeoutMillis: scan ? 1_500 : 5_000,
     application_name: scan ? 'vms-data-sync-scan' : 'vms-data-sync',
     options: `-c default_transaction_read_only=on -c statement_timeout=${statementMs} -c DateStyle=ISO`,
     query_timeout: statementMs + 500,
+    ...(ssl !== undefined ? { ssl } : {}),
   };
 }
 
@@ -343,24 +418,53 @@ function sqliteSource(db: any): ForwardScanSource {
 // 10 s idle); the 5-minute copy opens and ends its own pool per run.
 const sharedScanPools = new Map<string, Pool>();
 
-function newPool(url: string, profile: SourceProfile): Pool {
-  const pool = new Pool(postgresSourceOptions(url, profile));
+function newPool(url: string, profile: SourceProfile, options?: ForwardScanPostgresOptions): Pool {
+  const pool = new Pool(postgresSourceOptions(url, profile, process.env, options));
   // An idle client dropping (DB restart) must not crash the API.
   pool.on('error', (err) => console.warn('[data-sync] Forward Scan Postgres connection error:', err.message));
   return pool;
 }
 
 function openPostgres(url: string, profile: SourceProfile = 'sync'): ForwardScanSource {
+  let pool = profile === 'scan'
+    ? (sharedScanPools.get(url) || newPool(url, 'scan'))
+    : newPool(url, 'sync');
   if (profile === 'scan') {
-    const pool = sharedScanPools.get(url) || newPool(url, 'scan');
     sharedScanPools.set(url, pool);
-    // The shared scan pool stays for the next lookup (its idle timeout
-    // closes connections).
-    return postgresSource(pool, async () => undefined);
   }
-  // The copy's own pool ends with the run.
-  const pool = newPool(url, 'sync');
-  return postgresSource(pool, () => pool.end());
+  let upgradedToTls = false;
+
+  const retryingPool: Pick<Pool, 'connect'> = {
+    async connect() {
+      try {
+        return await pool.connect();
+      } catch (err) {
+        if (!upgradedToTls && isUnencryptedRejectedError(err) && canUpgradeForwardScanToTls(url)) {
+          upgradedToTls = true;
+          const oldPool = pool;
+          const tlsPool = newPool(url, profile, { forceNoVerifySsl: true });
+          pool = tlsPool;
+          if (profile === 'scan') {
+            // Retain the TLS-enabled pool for future scan lookups on this URL.
+            sharedScanPools.set(url, tlsPool);
+          }
+          oldPool.end().catch(() => {});
+          console.warn(
+            '[data-sync] Forward Scan Postgres rejected unencrypted connection (28000); retrying over TLS (rejectUnauthorized=false).'
+          );
+          return tlsPool.connect();
+        }
+        throw err;
+      }
+    },
+  };
+
+  // The copy's own pool ends with the run; the shared scan pool stays cached.
+  return postgresSource(retryingPool, async () => {
+    if (profile === 'sync') {
+      await pool.end();
+    }
+  });
 }
 
 // Forward Scan reads over any pg pool. Nothing here can write: every query

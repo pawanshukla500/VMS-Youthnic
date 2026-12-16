@@ -124,9 +124,14 @@ describe('Shopify Mappers', () => {
 });
 
 describe('Shopify Read-Only Security', () => {
-  it('allows safe SELECT statements', () => {
+  it('allows safe SELECT statements including regex $ anchors inside string literals', () => {
     expect(() => assertReadOnlySql('SELECT * FROM "Shipment" WHERE id = 1')).not.toThrow();
     expect(() => assertReadOnlySql('SELECT s.id, count(*) FROM "Shipment" s GROUP BY s.id')).not.toThrow();
+    expect(() =>
+      assertReadOnlySql(
+        `SELECT s.id FROM "Shipment" s WHERE regexp_replace(upper(btrim(s."waybillNumber")), '[\\s\\-_/]+(DELHIVERY|BLUEDART)\\s*$', '', 'i') = ANY($1::text[])`
+      )
+    ).not.toThrow();
   });
 
   it('rejects forbidden write statements and SQL injection attempts', () => {
@@ -136,6 +141,9 @@ describe('Shopify Read-Only Security', () => {
     expect(() => assertReadOnlySql('INSERT INTO "Shipment" VALUES (1)')).toThrow(/Refused: only read/);
     expect(() => assertReadOnlySql('SELECT * FROM "Order"; DROP TABLE "Order"')).toThrow(/Refused: only read/);
     expect(() => assertReadOnlySql('SELECT * FROM "Order" -- comment')).toThrow(/Refused: only read/);
+    expect(() => assertReadOnlySql('SELECT $$x$$')).toThrow(/Refused: only read/);
+    expect(() => assertReadOnlySql("SELECT $q$'$q$ AS a; DELETE FROM \"Order\"; SELECT 'x'")).toThrow(/Refused: only read/);
+    expect(() => assertReadOnlySql("SELECT E'\\'' FROM \"Order\"")).toThrow(/Refused: only read/);
   });
 
   it('normalizes Shopify Postgres URLs safely', () => {

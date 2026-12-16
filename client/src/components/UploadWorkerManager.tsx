@@ -4,7 +4,8 @@ import { getApiBaseUrl } from '../utils/apiBase';
 import { acquireUploadWorker, releaseUploadWorker } from '../utils/uploadWorkerHost';
 import { getOrCreateUploadDeviceId } from '../utils/uploadDevice';
 import { reconcileDesktopMirror } from '../utils/desktopMirror';
-import { autoResumeFailedRecordings } from '../utils/videoQueue';
+import { autoResumeFailedRecordings, getPendingRecordings } from '../utils/videoQueue';
+import { filterOwnedUploadRecords } from '../utils/uploadOwnership';
 
 // App-wide owner of the Firebase upload worker: ANY signed-in user on ANY
 // page automatically restores mirrored files, force-resumes stuck/failed
@@ -114,15 +115,21 @@ export default function UploadWorkerManager() {
     }, 10 * 60 * 1000);
 
     // Periodic check while active: promotes failed recordings whose backoff elapsed
-    // and kicks the queue automatically without requiring manual retry clicks.
+    // and kicks the queue automatically with a fresh token whenever local recordings exist.
     const autoRetryInterval = window.setInterval(() => {
-      void autoResumeFailedRecordings(userEmail, orgIdRef.current)
-        .then((resumed) => {
-          if (resumed > 0 && workerRef.current) {
-            void sendFreshIdentity('PROCESS_QUEUE', false);
-          }
-        })
-        .catch(() => undefined);
+      void (async () => {
+        const resumed = await autoResumeFailedRecordings(userEmail, orgIdRef.current).catch(() => 0);
+        if (cancelled || !workerRef.current) return;
+        if (resumed > 0) {
+          await sendFreshIdentity('PROCESS_QUEUE', false);
+          return;
+        }
+        const pending = await getPendingRecordings().catch(() => []);
+        const owned = filterOwnedUploadRecords(pending, { email: userEmail, organizationId: orgIdRef.current });
+        if (!cancelled && workerRef.current && owned.length > 0 && navigator.onLine) {
+          await sendFreshIdentity('PROCESS_QUEUE', false);
+        }
+      })();
     }, 30 * 1000);
 
     const kickQueue = () => { void forceResumeAndKick(); };
