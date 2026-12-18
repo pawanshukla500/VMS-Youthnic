@@ -125,6 +125,8 @@ import {
 } from './shopify/sync';
 import { buildShareUrl, isShareToken, newShareToken, publicVideoView } from './videoShare';
 import dotenv from 'dotenv';
+import { registerIntegrationApi } from './integrationApi';
+import { ensureIntegrationTables } from './integrationSchema';
 
 dotenv.config();
 
@@ -212,7 +214,7 @@ const allowedOrigins = parseAllowedOrigins();
 
 // trustProxy: Traefik sits in front on Hostinger. Without this, rate
 // limits and audit IPs key off the proxy hop instead of the client.
-const server = fastify({ logger: true, trustProxy: true });
+const server = fastify({ logger: { redact: ['req.headers.authorization', 'req.headers["x-api-key"]', 'req.url'] }, trustProxy: true });
 
 // Strip internal error details before they reach the client. 4xx errors
 // (validation, auth, bad-request) keep their messages because they describe
@@ -1110,6 +1112,19 @@ server.get<{ Params: { token: string } }>('/api/public/videos/:token', { config:
 
 const requireAuth = (request: FastifyRequest, reply: FastifyReply) =>
   authMiddleware(pool)(request, reply);
+
+server.register(async scope => {
+  await registerIntegrationApi(scope, {
+    pool: () => pool,
+    requireAuth,
+    signVideo: async (storagePath, expires) => {
+      if (!firebaseStorageBucket) throw Object.assign(new Error('Storage unavailable'), { statusCode: 503 });
+      const file = getStorage().bucket(firebaseStorageBucket).file(storagePath);
+      if (!(await file.exists())[0]) return null;
+      return (await file.getSignedUrl({ action: 'read', expires }))[0];
+    },
+  });
+});
 
 // Ajio WFR (wrong-fulfilment CCTV) job: reads seller.communication@ajio.com
 // mails, matches each order to its packing video, uploads the video to the
@@ -6348,6 +6363,12 @@ async function start() {
     console.log('Effective CORS origins:', allowedOrigins === true ? 'ALL (ALLOWED_ORIGINS unset)' : allowedOrigins.join(', '));
     pool = await connectPoolWithSslFallback(pool, (config) => new Pool(config));
     await ensureRuntimeTables();
+    await ensureIntegrationTables(pool);
+    // Usage contains route templates and status only, never identifiers or credentials.
+    const pruneApiUsage = () => pool.query(`DELETE FROM integration_api_usage WHERE created_at < NOW() - INTERVAL '90 days'`)
+      .catch(() => console.warn('Integration usage retention failed'));
+    void pruneApiUsage();
+    setInterval(() => void pruneApiUsage(), 24 * 60 * 60 * 1000).unref();
     await repairExistingVideoAssets();
     await validateFirebaseStorageBucket();
     await server.listen({ port, host: '0.0.0.0' });

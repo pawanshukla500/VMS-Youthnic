@@ -27,6 +27,7 @@
         "resend": "^6.26.0"
     },
     "devDependencies": {
+        "@electric-sql/pglite": "^0.6.3",
         "@types/better-sqlite3": "^9.6.0",
         "@types/node": "^20.0.0",
         "@types/nodemailer": "^8.0.1",
@@ -36,6 +37,7 @@
         "vitest": "^4.1.11"
     },
     "overrides": {
-        "uuid": "11.1.1"
+        "uuid": "11.1.1",
+        "unzipper": "^0.12.5"
     }
 }

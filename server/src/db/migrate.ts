@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
 import { buildPostgresPoolConfig, connectPoolWithSslFallback } from './poolConfig';
+import { ensureIntegrationTables } from '../integrationSchema';
 
 dotenv.config();
 
@@ -40,6 +41,7 @@ async function runMigrations() {
       }
     }
     
+    await ensureIntegrationTables(client);
     await client.query('COMMIT');
     console.log('All migrations executed successfully.');
   } catch (error) {

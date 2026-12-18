@@ -126,6 +126,10 @@ export default function Sidebar() {
               <SettingsIcon {...ICON_PROPS} />
               <span className="hidden md:inline font-body text-body">Settings</span>
             </NavLink>
+            {isAdminRole(role) && <NavLink to="/settings/api/management" aria-label="API Management" className={getNavClass}>
+              <SettingsIcon {...ICON_PROPS} />
+              <span className="hidden md:inline font-body text-body">API Management</span>
+            </NavLink>}
           </>
         )}
       </div>

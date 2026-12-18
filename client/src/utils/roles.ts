@@ -25,7 +25,7 @@ export function defaultPathForRole(role: unknown): string {
 // Admin-only pages stay off the manager/packer shells even if someone
 // types the URL. Server still 403s; this avoids a broken empty screen.
 export function isAdminOnlyPath(pathname: string): boolean {
-  return pathname === '/ajio-wfr';
+  return pathname === '/ajio-wfr' || pathname === '/settings/api' || pathname.startsWith('/settings/api/');
 }
 
 export function isPackerAllowedPath(pathname: string): boolean {
