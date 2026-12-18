@@ -36,6 +36,10 @@ describe('client role helpers', () => {
   it('pins which paths each role may open', () => {
     expect(isAdminOnlyPath('/ajio-wfr')).toBe(true);
     expect(isAdminOnlyPath('/settings')).toBe(false);
+    for (const path of ['/settings/api', '/settings/api/management', '/settings/api/keys', '/settings/api/documentation', '/settings/api/usage']) {
+      expect(isAdminOnlyPath(path)).toBe(true);
+      expect(isPackerAllowedPath(path)).toBe(false);
+    }
     expect(isPackerAllowedPath('/packing')).toBe(true);
     expect(isPackerAllowedPath('/upload-queue')).toBe(true);
     expect(isPackerAllowedPath('/videos')).toBe(false);

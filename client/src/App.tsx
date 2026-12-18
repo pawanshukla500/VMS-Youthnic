@@ -14,6 +14,7 @@ const Login = lazy(() => import('./pages/Login'));
 const Users = lazy(() => import('./pages/Users'));
 const Stations = lazy(() => import('./pages/Stations'));
 const Settings = lazy(() => import('./pages/Settings'));
+const ApiAdministration = lazy(() => import('./pages/ApiAdministration'));
 const SystemHealth = lazy(() => import('./pages/SystemHealth'));
 const Reports = lazy(() => import('./pages/Reports'));
 const ScanHistory = lazy(() => import('./pages/ScanHistory'));
@@ -86,6 +87,8 @@ export default function App() {
               <Route path="/system-health" element={<ProtectedLayout><SystemHealth /></ProtectedLayout>} />
               <Route path="/reports" element={<ProtectedLayout><Reports /></ProtectedLayout>} />
               <Route path="/settings" element={<ProtectedLayout><Settings /></ProtectedLayout>} />
+              <Route path="/settings/api" element={<Navigate to="/settings/api/management" replace />} />
+              <Route path="/settings/api/:tab" element={<ProtectedLayout><ApiAdministration /></ProtectedLayout>} />
               <Route path="/support" element={<ProtectedLayout><Support /></ProtectedLayout>} />
               <Route path="/upload-queue" element={<ProtectedLayout><UploadQueue /></ProtectedLayout>} />
               <Route path="/order-imports" element={<ProtectedLayout><OrderImports /></ProtectedLayout>} />

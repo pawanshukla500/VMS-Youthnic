@@ -61,6 +61,7 @@ function SectionHeader({ icon, title, description, action }: { icon: string; tit
 }
 
 export default function Settings() {
+  const navigate = useNavigate();
   const { role } = useAuth();
   // Retention edits and data wipe are admin-only (system settings).
   // Null role (loading/offline) keeps controls enabled; server enforces.
@@ -151,6 +152,10 @@ export default function Settings() {
         ) : null}
       </header>
       <main className="flex-1 overflow-y-auto p-gutter space-y-6">
+        {isAdminUI && <section className="bg-surface-card border border-border-subtle rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
+          <div><h2 className="text-lg font-semibold">Application API access</h2><p className="text-secondary">Manage API keys, endpoint permissions, documentation and usage logs.</p></div>
+          <button type="button" onClick={() => navigate('/settings/api/management')} className="min-h-11 px-4 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 transition-colors">Manage API access</button>
+        </section>}
         {isLoading && <div className="p-8 text-secondary">Loading overview...</div>}
         {error && (
           <div className="p-4 bg-error-container text-on-error-container rounded-lg flex flex-wrap items-center justify-between gap-3">
