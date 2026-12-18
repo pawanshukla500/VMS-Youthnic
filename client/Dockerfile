@@ -1,5 +1,7 @@
 FROM node:20-alpine AS build
 WORKDIR /app
+# The web image never runs Electron; avoid its desktop binary download here.
+ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
 ARG VITE_API_URL
 ARG VITE_ORG_ID
 ARG VITE_FIREBASE_API_KEY

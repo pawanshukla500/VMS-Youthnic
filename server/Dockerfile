@@ -4,6 +4,10 @@ WORKDIR /app
 # prebuilt musl binaries normally download; these tools are the fallback
 # compile path so a missing prebuild never breaks the image.
 RUN apk add --no-cache python3 make g++
+# Official Node images already contain headers matching their runtime. Do not
+# make the native fallback depend on unofficial-builds.nodejs.org availability.
+ENV npm_config_nodedir=/usr/local
+RUN test -f /usr/local/include/node/node.h
 COPY package*.json ./
 RUN npm ci
 
