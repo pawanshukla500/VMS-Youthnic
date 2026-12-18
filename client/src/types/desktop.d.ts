@@ -3,6 +3,7 @@
 // web app keeps working byte-for-byte identically.
 
 export interface DesktopRecordingMeta {
+  ownerUid: string;
   trackingId: string;
   stationId: string;
   packerId: string;
@@ -27,14 +28,15 @@ export interface DesktopApi {
   platform: string;
   getVersion(): Promise<string>;
   saveRecording(
+    ownerUid: string,
     id: string,
     ext: string,
     data: ArrayBuffer,
     meta: DesktopRecordingMeta
   ): Promise<{ path: string; size: number }>;
-  readRecording(id: string): Promise<{ id: string; ext: string; data: ArrayBuffer; meta: DesktopRecordingMeta | null }>;
-  listRecordings(): Promise<DesktopDiskEntry[]>;
-  deleteRecording(id: string): Promise<{ deleted: boolean }>;
+  readRecording(ownerUid: string, id: string): Promise<{ id: string; ext: string; data: ArrayBuffer; meta: DesktopRecordingMeta | null }>;
+  listRecordings(ownerUid: string, ownerEmail?: string): Promise<DesktopDiskEntry[]>;
+  deleteRecording(ownerUid: string, id: string): Promise<{ deleted: boolean }>;
   setUploadActive(active: boolean): void;
 }
 

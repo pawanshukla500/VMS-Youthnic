@@ -1,7 +1,7 @@
 import { ref, uploadBytesResumable } from 'firebase/storage';
 import { storage, auth } from '../utils/firebase';
-import { getPendingRecordings, claimRecordingForUpload, updateRecordingOrganization, isRecordingUploadLeaseCurrent, releaseRecordingUploadClaim, updateRecordingProgress, updateRecordingStatus, deleteRecording, markRecordingFailed, forceRetryRecording, autoResumeFailedRecordings, VIDEO_BITRATE_BPS, sortOldestFirst } from '../utils/videoQueue';
-import { isUsableVideoBlob, selectNextFifoRecord } from '../utils/uploadRetryPolicy';
+import { getPendingRecordings, claimRecordingForUpload, updateRecordingOrganization, isRecordingUploadLeaseCurrent, releaseRecordingUploadClaim, updateRecordingProgress, updateRecordingStatus, markRecordingCompleted, markRecordingFailed, forceRetryRecording, autoResumeFailedRecordings, VIDEO_BITRATE_BPS, sortOldestFirst } from '../utils/videoQueue';
+import { isUsableVideoBlob, selectNextFifoRecord, MAX_RETRY_DELAY_MS } from '../utils/uploadRetryPolicy';
 import { createUploadAttemptToken } from '../utils/uploadDevice';
 import { advanceUploadIdentity, filterOwnedUploadRecords, filterUnscopedUserUploadRecords, isUploadAttemptCurrent, normalizeUploadWorkerIdentityPatch } from '../utils/uploadOwnership';
 import { waitForUploadTask } from '../utils/uploadStallGuard';
@@ -30,7 +30,7 @@ function clearRetryWake() {
 }
 
 function scheduleRetryWake(delayMs: number) {
-  const clampedMs = Math.max(250, Math.min(2 * 60_000, Math.ceil(delayMs)));
+  const clampedMs = Math.max(250, Math.min(MAX_RETRY_DELAY_MS, Math.ceil(delayMs)));
   const targetAt = Date.now() + clampedMs;
   if (retryWakeTimer !== null && retryWakeAt <= targetAt + 100) return;
   clearRetryWake();
@@ -172,7 +172,7 @@ self.onmessage = async (e) => {
     await auth.authStateReady();
     if (config.orgId) {
       try {
-        await autoResumeFailedRecordings(config.userEmail, config.orgId, { force: true });
+        await autoResumeFailedRecordings(config.userEmail, config.orgId);
       } catch (err) {
         console.warn('Auto-resuming failed recordings on worker INIT skipped:', err);
       }
@@ -205,7 +205,7 @@ self.onmessage = async (e) => {
     else if (identityChanged) config.token = '';
     if (config.orgId) {
       try {
-        await autoResumeFailedRecordings(config.userEmail, config.orgId, { force: true });
+        await autoResumeFailedRecordings(config.userEmail, config.orgId);
       } catch (err) {
         console.warn('Auto-resuming failed recordings on worker UPDATE_ORG skipped:', err);
       }
@@ -220,9 +220,7 @@ self.onmessage = async (e) => {
     await auth.authStateReady();
     if (config.orgId) {
       try {
-        await autoResumeFailedRecordings(config.userEmail, config.orgId, {
-          force: Boolean(payload?.forceResume),
-        });
+        await autoResumeFailedRecordings(config.userEmail, config.orgId);
       } catch (err) {
         console.warn('Auto-resuming failed recordings on worker PROCESS_QUEUE skipped:', err);
       }
@@ -497,15 +495,19 @@ async function drainQueue(heldExclusiveWebLock = false) {
           attemptGeneration = await claimRecordingForUpload(record.id);
           if (attemptGeneration === null) return;
           const leaseGeneration = attemptGeneration;
+          const blob = record.blob;
+          if (!isUsableVideoBlob(blob)) {
+            throw new Error('Local video file is missing or empty');
+          }
           postMessage({ type: 'UPLOAD_PROGRESS', payload: { id: record.id, progress: 0 } });
 
           if (!jobConfig.apiUrl) {
             throw new Error('Upload API URL is not configured');
           }
           
-          const ext = record.blob.type.includes('mp4') ? 'mp4' : 'webm';
+          const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
           // Bare MIME for Storage metadata + backend row (no codec params).
-          const baseMime = baseMimeType(record.blob.type);
+          const baseMime = baseMimeType(blob.type);
           const orgPath = safePathSegment(jobConfig.orgId);
           if (!jobConfig.orgId || orgPath === UNKNOWN_PATH_SEGMENT || orgPath.toLowerCase() === 'default') {
             throw new Error('Organization is not resolved — sign in again before uploading');
@@ -543,7 +545,7 @@ async function drainQueue(heldExclusiveWebLock = false) {
                 status: 'uploading',
                 retryCount: record.retryCount || 0,
                 uploadProgress: 0,
-                sizeBytes: record.blob.size,
+                sizeBytes: blob.size,
                 timestamp: record.timestamp,
                 orderId,
                 marketplace,
@@ -569,7 +571,7 @@ async function drainQueue(heldExclusiveWebLock = false) {
           if (!await isRecordingUploadLeaseCurrent(record.id, leaseGeneration)) return;
           activeUploadAttemptFences.set(record.id, { generation: leaseGeneration, token: attemptToken });
 
-          const uploadTask = uploadBytesResumable(storageRef, record.blob, {
+          const uploadTask = uploadBytesResumable(storageRef, blob, {
             contentType: baseMime,
             customMetadata: {
               organizationId: orgPath,
@@ -579,6 +581,8 @@ async function drainQueue(heldExclusiveWebLock = false) {
               marketplace: marketplace || 'Unassigned',
               stationId: record.stationId || 'UNKNOWN',
               operatorUid: record.packerId || 'UNKNOWN',
+              // Storage rules and the metadata POST bind the file to this account.
+              uploaderUid: auth.currentUser?.uid || '',
             }
           });
           activeUploadTasks.set(record.id, uploadTask);
@@ -652,7 +656,7 @@ async function drainQueue(heldExclusiveWebLock = false) {
               organizationId: orgPath,
               storagePath: storagePath,
               mimeType: baseMime,
-              sizeBytes: record.blob.size,
+              sizeBytes: blob.size,
               width: record.width || 1920,
               height: record.height || 1080,
               fps: record.fps || 30,
@@ -682,12 +686,9 @@ async function drainQueue(heldExclusiveWebLock = false) {
             await releaseRecordingUploadClaim(record.id, leaseGeneration);
             return;
           }
-          if (!await deleteRecording(record.id, leaseGeneration)) return;
+          if (!await markRecordingCompleted(record.id, leaseGeneration)) return;
           lastQueueStatusSentAt.delete(record.id);
           lastQueueStatusFingerprint.delete(record.id);
-          // Now that upload connectivity/auth is proven healthy, clear any remaining
-          // backoff deadlines so the next oldest queued/failed recording retries immediately FIFO.
-          await autoResumeFailedRecordings(jobConfig.userEmail, jobConfig.orgId, { clearBackoff: true }).catch(() => 0);
           postMessage({ type: 'UPLOAD_SUCCESS', payload: { id: record.id, trackingId: record.trackingId } });
 
         } catch (err) {

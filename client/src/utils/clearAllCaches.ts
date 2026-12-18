@@ -6,6 +6,7 @@
 // their data intact. This module wipes every layer the SPA owns and
 // uses BroadcastChannel + storage events so other tabs sync.
 import { UPLOAD_DEVICE_ID_STORAGE_KEY } from './uploadDevice';
+import { AUTH_PROFILE_CACHE_KEY } from './authState';
 
 const FIREBASE_AUTH_INDEX_KEY = 'firebase:authUser:';
 const FIREBASE_AUTH_SESSION_PREFIX = 'firebase:session:';
@@ -125,7 +126,8 @@ function clearLocalStorage(keepFirebaseAuth: boolean) {
         (k.startsWith(FIREBASE_AUTH_INDEX_KEY) ||
           k.startsWith(FIREBASE_AUTH_SESSION_PREFIX) ||
           k.startsWith(FIREBASE_AUTH_PREFIX) ||
-          k === 'pvms:tab-id')
+          k === 'pvms:tab-id' ||
+          k === AUTH_PROFILE_CACHE_KEY)
       ) {
         keep.add(k);
       }
@@ -169,8 +171,9 @@ async function clearOwnedIndexedDb() {
     for (const info of all) {
       const name = info.name;
       if (!name) continue;
-      // The PVMS app uses 'pvms-video-queue' exclusively. Anything
-      // starting with firebase- belongs to Firebase.
+      // Only 'pvms*' databases are cleared. Recorded videos waiting to upload
+      // live in 'vms-database' and are deliberately never deleted here: a
+      // logout or station change must not lose a packing video.
       if (name.startsWith('firebase') || name.startsWith('firestore')) continue;
       if (!name.startsWith('pvms')) continue;
       await new Promise<void>((resolve) => {

@@ -12,7 +12,7 @@ import { useAuth } from '../context/AuthContext';
 import { filterOwnedUploadRecords, filterUnscopedUserUploadRecords, getScopedUploadRecords, getUploadIdentityScopeKey, isUploadScopeCurrent } from '../utils/uploadOwnership';
 import { isAdminRole } from '../utils/roles';
 import AdminUploadQueuePanel from '../components/AdminUploadQueuePanel';
-import { ConfirmDialog, PageHeader, Card, StatusBadge, EmptyState } from '../components/ui';
+import { ConfirmDialog, PageHeader, Card, EmptyState } from '../components/ui';
 import toast from 'react-hot-toast';
 
 function formatBytes(bytes: number) {
@@ -22,13 +22,32 @@ function formatBytes(bytes: number) {
   return `${(bytes / Math.pow(1024, index)).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
 }
 
+function formatRetryDelay(nextRetryAt: number): string {
+  const seconds = Math.max(1, Math.ceil((nextRetryAt - Date.now()) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const remainder = seconds % 60;
+  return remainder > 0 ? `${minutes}m ${remainder}s` : `${minutes}m`;
+}
+
+function queueStatusClass(status: Recording['status'], retrying: boolean): string {
+  if (retrying) return 'bg-warning/10 text-warning';
+  if (status === 'completed') return 'bg-success/10 text-success';
+  if (status === 'failed') return 'bg-critical/10 text-critical';
+  if (status === 'uploading') return 'bg-primary/10 text-primary';
+  return 'bg-surface-container-low text-secondary';
+}
+
 type Recording = {
   id: string;
   trackingId: string;
   status: 'pending' | 'uploading' | 'completed' | 'failed';
   retryCount: number;
   uploadProgress: number;
-  blob: Blob;
+  blob?: Blob;
+  sizeBytes?: number;
+  completedAt?: number;
+  nextRetryAt?: number;
   timestamp: number;
   duration: number;
   stationId?: string;
@@ -53,7 +72,7 @@ export default function UploadQueue() {
   const recordings = getScopedUploadRecords(recordingsData, queueScopeKey, identityScopeKey);
   const unscopedRecordings = getScopedUploadRecords(unscopedRecordingsData, queueScopeKey, identityScopeKey);
   const [isLoading, setIsLoading] = useState(true);
-  const [filter, setFilter] = useState<'all' | 'active' | 'failed' | 'completed'>('all');
+  const [filter, setFilter] = useState<'all' | 'active' | 'retrying' | 'failed' | 'uploaded'>('all');
   const [search, setSearch] = useState('');
   const [busyIds, setBusyIds] = useState<Set<string>>(new Set());
   const [kicking, setKicking] = useState(false);
@@ -163,11 +182,12 @@ export default function UploadQueue() {
     const total = recordings.length;
     const uploading = recordings.filter((r) => r.status === 'uploading').length;
     const pending = recordings.filter((r) => r.status === 'pending').length;
-    const failed = recordings.filter((r) => r.status === 'failed').length;
+    const retrying = recordings.filter((r) => r.status === 'failed' && Number(r.nextRetryAt) > Date.now()).length;
+    const failed = recordings.filter((r) => r.status === 'failed' && !(Number(r.nextRetryAt) > Date.now())).length;
     const completed = recordings.filter((r) => r.status === 'completed').length;
     const needsAttention = recordings.filter((r) => r.status === 'failed' && r.retryCount >= RETRY_ATTENTION_THRESHOLD).length;
     const overdue = countOverdue(recordings.filter((r) => r.status !== 'completed'));
-    return { total, uploading, pending, failed, completed, needsAttention, overdue };
+    return { total, uploading, pending, retrying, failed, completed, needsAttention, overdue };
   }, [recordings]);
 
   // Marketplace breakdown chips
@@ -184,8 +204,9 @@ export default function UploadQueue() {
   const visible = useMemo(() => {
     let rows = recordings;
     if (filter === 'active') rows = rows.filter((r) => r.status === 'pending' || r.status === 'uploading');
-    else if (filter === 'failed') rows = rows.filter((r) => r.status === 'failed');
-    else if (filter === 'completed') rows = rows.filter((r) => r.status === 'completed');
+    else if (filter === 'retrying') rows = rows.filter((r) => r.status === 'failed' && Number(r.nextRetryAt) > Date.now());
+    else if (filter === 'failed') rows = rows.filter((r) => r.status === 'failed' && !(Number(r.nextRetryAt) > Date.now()));
+    else if (filter === 'uploaded') rows = rows.filter((r) => r.status === 'completed');
     const q = search.trim().toLowerCase();
     if (q) {
       rows = rows.filter((r) =>
@@ -196,6 +217,10 @@ export default function UploadQueue() {
     }
     return rows;
   }, [recordings, filter, search]);
+
+  const blockedHead = useMemo(() => recordings
+    .filter((record) => record.status !== 'completed')
+    .sort((a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id))[0], [recordings]);
 
   const setBusy = (id: string, busy: boolean) => {
     setBusyIds((prev) => {
@@ -308,7 +333,7 @@ export default function UploadQueue() {
         actions={
           <div className="flex items-center gap-3 text-secondary font-body">
             <span className="font-label text-label uppercase tracking-wider">
-              {stats.uploading} uploading · {stats.pending} queued · {stats.failed} failed
+              {stats.uploading} uploading · {stats.pending} pending · {stats.retrying} retrying · {stats.failed} failed · {stats.completed} uploaded
               {stats.needsAttention > 0 ? ` · ${stats.needsAttention} need attention` : ''}
             </span>
           </div>
@@ -332,6 +357,12 @@ export default function UploadQueue() {
           <div className="p-4 bg-warning/10 border border-warning/30 text-warning rounded-lg font-medium flex items-center gap-2">
             <span className="material-symbols-outlined">schedule</span>
             {stats.overdue} video{stats.overdue !== 1 ? 's' : ''} waiting over 24h — keep VMS open on this PC (any page uploads); oldest go first.
+          </div>
+        )}
+        {blockedHead?.status === 'failed' && !blockedHead.blob && (
+          <div role="alert" className="p-4 bg-critical/10 border border-critical/30 text-critical rounded-lg">
+            <strong>The oldest recording is missing its local video bytes.</strong>{' '}
+            Strict FIFO is paused to avoid uploading newer parcels out of order. Keep this device open and contact an administrator to recover the original recording; do not clear the local queue.
           </div>
         )}
         {(stats.pending + stats.uploading + stats.failed) > 0 && (
@@ -398,7 +429,7 @@ export default function UploadQueue() {
 
           {/* Filter tabs */}
           <div className="mt-3 flex items-center gap-1 border-b border-border-subtle overflow-x-auto" role="tablist" aria-label="Upload status filter">
-            {(['all', 'active', 'failed', 'completed'] as const).map((f) => (
+          {(['all', 'active', 'retrying', 'failed', 'uploaded'] as const).map((f) => (
               <button
                 key={f}
                 type="button"
@@ -413,7 +444,7 @@ export default function UploadQueue() {
               >
                 {f}{' '}
                 <span className="font-technical text-secondary ml-1">
-                  {f === 'all' ? stats.total : f === 'active' ? stats.pending + stats.uploading : f === 'failed' ? stats.failed : stats.completed}
+                {f === 'all' ? stats.total : f === 'active' ? stats.pending + stats.uploading : f === 'retrying' ? stats.retrying : f === 'failed' ? stats.failed : stats.completed}
                 </span>
               </button>
             ))}
@@ -448,6 +479,7 @@ export default function UploadQueue() {
                 {visible.map((r) => {
                   const needsAttention = r.retryCount >= RETRY_ATTENTION_THRESHOLD;
                   const isBusy = busyIds.has(r.id);
+                  const isRetrying = r.status === 'failed' && Number(r.nextRetryAt) > Date.now();
                   return (
                     <tr key={r.id} className="border-b border-border-subtle last:border-0 align-middle">
                       <td className="py-3 pr-4 font-technical text-technical">
@@ -460,7 +492,10 @@ export default function UploadQueue() {
                         {r.marketplace || 'Unassigned'}
                       </td>
                       <td className="py-3 pr-4">
-                        <StatusBadge status={r.status} />
+                        <span className={`inline-flex min-h-7 items-center rounded-full px-2.5 py-1 text-xs font-semibold ${queueStatusClass(r.status, isRetrying)}`}>
+                          {isRetrying ? 'Retrying' : r.status === 'completed' ? 'Uploaded' : r.status === 'failed' ? 'Failed' : r.status === 'uploading' ? 'Uploading' : 'Pending'}
+                        </span>
+                        {isRetrying && <div className="text-xs text-secondary mt-1">Next attempt in {formatRetryDelay(r.nextRetryAt!)}</div>}
                         {r.error && (
                           <div className="text-xs text-error mt-1 line-clamp-2 max-w-xs" title={r.error}>
                             {r.error.slice(0, 200)}
@@ -483,21 +518,21 @@ export default function UploadQueue() {
                         {r.retryCount}{needsAttention ? ' (attention)' : ''}
                       </td>
                       <td className="py-3 pr-4 font-technical text-secondary">
-                        {formatBytes(r.blob?.size || 0)}
+                        {formatBytes(r.blob?.size || r.sizeBytes || 0)}
                       </td>
                       <td className="py-3 pr-4 text-secondary text-xs">
-                        {new Date(r.timestamp).toLocaleString()}
+                        {new Date(r.completedAt || r.timestamp).toLocaleString()}
                       </td>
                       <td className="py-3 pr-4">
                         <div className="flex items-center justify-end gap-1">
-                          {r.status === 'failed' && (
+                          {r.status === 'failed' && r.blob && (
                             <button
                               onClick={() => needsAttention ? handleRevive(r.id) : handleRetry(r.id)}
                               disabled={isBusy}
                               className="min-h-11 px-3 py-1.5 text-label uppercase tracking-wider rounded bg-primary text-on-primary hover:bg-primary-container disabled:opacity-50"
                               title={needsAttention ? 'Reset retry count and try again; the local video is preserved' : 'Retry this upload now'}
                             >
-                              {needsAttention ? 'Reset & retry' : 'Retry'}
+                              {isRetrying ? 'Retry now' : needsAttention ? 'Reset & retry' : 'Retry'}
                             </button>
                           )}
                         </div>

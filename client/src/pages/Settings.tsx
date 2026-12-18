@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import useSWR from 'swr';
 import { useNavigate } from 'react-router-dom';
 import { authFetch } from '../utils/authFetch';
@@ -156,6 +156,7 @@ export default function Settings() {
           <div><h2 className="text-lg font-semibold">Application API access</h2><p className="text-secondary">Manage API keys, endpoint permissions, documentation and usage logs.</p></div>
           <button type="button" onClick={() => navigate('/settings/api/management')} className="min-h-11 px-4 py-2 bg-primary text-white rounded-lg hover:bg-primary/90 transition-colors">Manage API access</button>
         </section>}
+        {isAdminUI && <RecordingLimitSettings />}
         {isLoading && <div className="p-8 text-secondary">Loading overview...</div>}
         {error && (
           <div className="p-4 bg-error-container text-on-error-container rounded-lg flex flex-wrap items-center justify-between gap-3">
@@ -277,6 +278,90 @@ export default function Settings() {
         )}
       </main>
     </div>
+  );
+}
+
+function RecordingLimitSettings() {
+  const { data, error, isLoading, mutate } = useSWR(`${API_URL}/api/packing-settings`, fetcher, {
+    revalidateOnFocus: false,
+  });
+  const [seconds, setSeconds] = useState('30');
+  const [saving, setSaving] = useState(false);
+  const [edited, setEdited] = useState(false);
+
+  useEffect(() => {
+    if (data && !edited) setSeconds(String(data.recordingSecondsPerItem ?? 30));
+  }, [data, edited]);
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const value = Number(seconds);
+    if (!Number.isInteger(value) || value < 5 || value > 600) {
+      toast.error('Enter a whole number from 5 to 600 seconds per item.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const response = await authFetch(`${API_URL}/api/admin/packing-settings`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ recordingSecondsPerItem: value }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body?.error || `Save failed (${response.status})`);
+      setEdited(false);
+      await mutate(body);
+      toast.success('Packing recording limit saved');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Could not save recording limit');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const perItem = Number(seconds) || 30;
+  return (
+    <section className="bg-surface-card border border-border-subtle rounded-2xl shadow-sm overflow-hidden">
+      <SectionHeader
+        icon="timer"
+        title="Packing recording limit"
+        description="Maximum capture time for each physical item in a parcel. The default is 30 seconds."
+      />
+      {error && <div role="alert" className="p-4 bg-error-container text-on-error-container">{error.message}</div>}
+      <form onSubmit={save} className="p-5 grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_auto] gap-5 items-end">
+        <div>
+          <label htmlFor="recording-seconds-per-item" className="block font-body-sm text-body-sm font-medium text-on-surface mb-1.5">
+            Seconds per physical item
+          </label>
+          <input
+            id="recording-seconds-per-item"
+            type="number"
+            inputMode="numeric"
+            min={5}
+            max={600}
+            step={1}
+            required
+            value={seconds}
+            disabled={isLoading || saving}
+            onChange={(event) => { setSeconds(event.target.value); setEdited(true); }}
+            className="w-full max-w-xs min-h-11 bg-surface-bg border border-border-heavy rounded-lg px-3 py-2 font-technical text-technical text-on-surface focus:outline-none focus:border-primary disabled:opacity-60"
+          />
+          <p className="font-body-sm text-body-sm text-secondary mt-2">
+            Parcel time is calculated from total units across all SKU lines, starting when recording begins. Missing or invalid quantity counts as one item.
+          </p>
+          <p className="font-metadata text-metadata text-secondary mt-2">
+            Examples: 1 item = {perItem}s · 2 = {perItem * 2}s · 3 = {perItem * 3}s · 5 = {perItem * 5}s · 10 = {perItem * 10}s.
+          </p>
+        </div>
+        <button
+          type="submit"
+          disabled={saving || isLoading || !edited}
+          className="min-h-11 px-5 py-2 bg-primary text-on-primary rounded-lg font-semibold hover:opacity-90 disabled:opacity-50 transition-transform hover:-translate-y-px active:translate-y-0"
+        >
+          {saving ? 'Saving…' : 'Save limit'}
+        </button>
+      </form>
+    </section>
   );
 }
 

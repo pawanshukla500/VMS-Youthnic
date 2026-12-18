@@ -6,7 +6,8 @@ import { auth } from '../utils/firebase';
 import { useAuth } from '../context/AuthContext';
 import { getApiBaseUrl } from '../utils/apiBase';
 import { isValidEmail, mapAuthError } from '../utils/authErrors';
-import { defaultPathForRole } from '../utils/roles';
+import { decideLoginRoute } from '../utils/authState';
+import AccessCheckScreen, { AuthLoadingScreen } from '../components/AccessCheckScreen';
 import logo from '../assets/logo.png';
 
 type ServerState = 'checking' | 'ok' | 'fail';
@@ -18,7 +19,7 @@ const PANEL_POINTS = [
 ];
 
 export default function Login() {
-  const { currentUser, role, authLimited } = useAuth();
+  const { currentUser, role, permissionStatus } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -44,20 +45,12 @@ export default function Login() {
     };
   }, []);
 
-  if (currentUser) {
-    if (!role && !authLimited) {
-      return (
-        <div className="min-h-screen flex items-center justify-center bg-surface-bg">
-          <span
-            role="status"
-            aria-label="Loading application"
-            className="inline-block w-10 h-10 rounded-full border-4 border-primary border-t-transparent animate-spin"
-          />
-        </div>
-      );
-    }
-    return <Navigate to={defaultPathForRole(role)} replace />;
-  }
+  // A signed-in user goes to their role's home only once the role is
+  // verified; never to the packing screen by default.
+  const route = decideLoginRoute({ hasUser: Boolean(currentUser), status: permissionStatus, role });
+  if (route.kind === 'loading') return <AuthLoadingScreen label={currentUser ? 'Checking your access' : 'Loading'} />;
+  if (route.kind === 'access-error') return <AccessCheckScreen />;
+  if (route.kind === 'redirect') return <Navigate to={route.to} replace />;
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -182,6 +175,9 @@ export default function Login() {
           <p className="animate-enter-5 mt-8 flex items-center justify-center gap-1.5 font-metadata text-metadata text-secondary">
             <ShieldCheck size={14} />
             Authorized packing stations only
+          </p>
+          <p className="mt-3 text-center font-body-sm text-body-sm">
+            <a href="/docs" className="text-primary underline-offset-4 hover:underline inline-flex min-h-11 items-center">Read the user guide</a>
           </p>
         </div>
       </main>

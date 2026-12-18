@@ -1,6 +1,6 @@
 import { openDB, DBSchema, IDBPDatabase } from 'idb';
 import type { RecordingStats } from './watermarkOverlay';
-import { ownsUploadLease, planAdminRetryCommand, planUploadClaim, planUploadFailure, UPLOAD_LEASE_MS } from './uploadRetryPolicy';
+import { isUsableVideoBlob, ownsUploadLease, planAdminRetryCommand, planUploadClaim, planUploadFailure, UPLOAD_LEASE_MS } from './uploadRetryPolicy';
 
 // Recording quality floor: 720p minimum, 1080p target. Bitrate is set for
 // legible 1080p packing footage (labels/barcodes must stay readable).
@@ -33,7 +33,7 @@ export interface VMSDB extends DBSchema {
     value: {
       id: string;
       trackingId: string;
-      blob: Blob;
+      blob?: Blob;
       timestamp: number;
       duration: number;
       stationId: string;
@@ -54,6 +54,8 @@ export interface VMSDB extends DBSchema {
       uploadLeaseGeneration?: number;
       lastAppliedRetryCommandId?: string;
       uploadProgress: number;
+      sizeBytes?: number;
+      completedAt?: number;
       error?: string;
     };
     indexes: { 'by-status': string };
@@ -256,14 +258,58 @@ export async function pruneOrphanChunks(): Promise<number> {
 }
 
 // --- General Queue ---
-export async function addRecording(recording: { id: string, trackingId: string, stationId: string, packerId: string, blob: Blob, timestamp: number, duration: number, organizationId?: string, orderId?: string, marketplace?: string, width?: number, height?: number, fps?: number, videoBitrate?: number, recordingStats?: RecordingStats, scannedTrackingId?: string }) {
+export async function addRecording(recording: { id: string, trackingId: string, stationId: string, packerId: string, blob: Blob, timestamp: number, duration: number, organizationId?: string, orderId?: string, marketplace?: string, width?: number, height?: number, fps?: number, videoBitrate?: number, recordingStats?: RecordingStats, scannedTrackingId?: string }): Promise<boolean> {
   const db = await initDB();
-  await db.put('recordings', {
+  const tx = db.transaction('recordings', 'readwrite');
+  const store = tx.objectStore('recordings');
+  const existing = await store.get(recording.id);
+  if (existing?.status === 'completed' || isUsableVideoBlob(existing?.blob)) {
+    await tx.done;
+    return false;
+  }
+  const next: VMSDB['recordings']['value'] = existing ? {
+    ...existing,
+    blob: recording.blob,
+    ...(existing.error === 'Local video file is missing or empty' ? {
+      status: 'pending' as const,
+      uploadProgress: 0,
+      nextRetryAt: undefined,
+      uploadLeaseUntil: undefined,
+      error: undefined,
+    } : {}),
+  } : {
     ...recording,
     status: 'pending',
     retryCount: 0,
-    uploadProgress: 0
-  });
+    uploadProgress: 0,
+  };
+  await store.put(next);
+  await tx.done;
+  return !existing;
+}
+
+/** Restore bytes from the desktop mirror without resetting unrelated queue state. */
+export async function restoreRecordingBlob(id: string, blob: Blob): Promise<boolean> {
+  if (!isUsableVideoBlob(blob)) return false;
+  const db = await initDB();
+  const tx = db.transaction('recordings', 'readwrite');
+  const store = tx.objectStore('recordings');
+  const record = await store.get(id);
+  if (!record || record.status === 'completed') {
+    await tx.done;
+    return false;
+  }
+  record.blob = blob;
+  if (record.error === 'Local video file is missing or empty') {
+    record.status = 'pending';
+    record.uploadProgress = 0;
+    record.nextRetryAt = undefined;
+    record.uploadLeaseUntil = undefined;
+    record.error = undefined;
+  }
+  await store.put(record);
+  await tx.done;
+  return true;
 }
 
 export async function getAllRecordings() {
@@ -439,6 +485,36 @@ export async function deleteRecording(id: string, generation: number): Promise<b
     return false;
   }
   await store.delete(id);
+  await tx.done;
+  return true;
+}
+
+const COMPLETED_QUEUE_HISTORY_LIMIT = 1000;
+
+/** Mark local bytes disposable only after Firebase upload and metadata POST succeeded. */
+export async function markRecordingCompleted(id: string, generation: number, now = Date.now()): Promise<boolean> {
+  const db = await initDB();
+  const tx = db.transaction('recordings', 'readwrite');
+  const store = tx.objectStore('recordings');
+  const record = await store.get(id);
+  if (!record || !ownsUploadLease(record, generation, now)) {
+    await tx.done;
+    return false;
+  }
+  record.sizeBytes = isUsableVideoBlob(record.blob) ? record.blob.size : record.sizeBytes;
+  record.blob = undefined;
+  record.status = 'completed';
+  record.uploadProgress = 100;
+  record.completedAt = now;
+  record.uploadLeaseUntil = undefined;
+  record.nextRetryAt = undefined;
+  record.error = undefined;
+  await store.put(record);
+
+  // Keep a bounded local upload history for the queue's Uploaded state.
+  const completed = await store.index('by-status').getAll('completed');
+  completed.sort((a, b) => (b.completedAt || b.timestamp) - (a.completedAt || a.timestamp));
+  for (const old of completed.slice(COMPLETED_QUEUE_HISTORY_LIMIT)) await store.delete(old.id);
   await tx.done;
   return true;
 }

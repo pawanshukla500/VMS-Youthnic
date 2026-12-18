@@ -17,6 +17,7 @@ import {
   LogOut,
   AlertCircle,
   PackageSearch,
+  BookOpen,
 } from 'lucide-react';
 
 import { useAuth } from '../../context/AuthContext';
@@ -31,7 +32,7 @@ import logo from '../../assets/logo.png';
 const ICON_PROPS = { className: 'w-5 h-5 shrink-0', 'aria-hidden': true } as const;
 
 export default function Sidebar() {
-  const { logout, role, authLimited, refreshPermissions } = useAuth();
+  const { logout, role, authLimited, permissionStatus, refreshPermissions } = useAuth();
   const navigate = useNavigate();
   const isRestrictedRole = !isManagerOrAdminRole(role);
   // User control is admin+manager (managers: packers only, server-enforced).
@@ -138,13 +139,17 @@ export default function Sidebar() {
           <button
             aria-label="Retry loading permissions"
             onClick={() => { void refreshPermissions(); }}
-            title="Signed in, but permissions failed to load (backend unreachable?) — retry"
+            title={permissionStatus === 'stale' ? 'Server unreachable: showing the access confirmed earlier. Retry now.' : 'Permissions could not be confirmed. Retry now.'}
             className="flex items-center justify-center md:justify-start gap-3 px-3 md:px-4 py-3 min-h-11 rounded-lg text-warning hover:bg-on-secondary-fixed-variant transition-colors w-full text-left"
           >
             <AlertCircle {...ICON_PROPS} />
-            <span className="hidden md:inline font-body text-body">Limited — retry</span>
+            <span className="hidden md:inline font-body text-body">{permissionStatus === 'stale' ? 'Offline · retry' : 'Limited · retry'}</span>
           </button>
         )}
+        <NavLink to="/docs" aria-label="User guide" className={getNavClass}>
+          <BookOpen {...ICON_PROPS} />
+          <span className="hidden md:inline font-body text-body">User guide</span>
+        </NavLink>
         {!isRestrictedRole && (
           <NavLink to="/support" aria-label="Support" className={getNavClass}>
             <LifeBuoy {...ICON_PROPS} />

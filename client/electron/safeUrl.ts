@@ -17,6 +17,22 @@ export function isSafeExternalUrl(url: string): boolean {
   }
 }
 
+export function isTrustedRendererUrl(
+  value: string,
+  options: { appScheme: string; appHost: string; devOrigin?: string; allowDev?: boolean },
+): boolean {
+  try {
+    const url = new URL(value);
+    if (url.protocol === `${options.appScheme}:` && url.hostname === options.appHost && !url.port) return true;
+    if (!options.allowDev || !options.devOrigin) return false;
+    const expected = new URL(options.devOrigin);
+    return url.origin === expected.origin
+      && (url.hostname === '127.0.0.1' || url.hostname === 'localhost');
+  } catch {
+    return false;
+  }
+}
+
 function posixPath(value: string): string {
   return value.replace(/\\/g, '/').replace(/\/+$/, '');
 }
