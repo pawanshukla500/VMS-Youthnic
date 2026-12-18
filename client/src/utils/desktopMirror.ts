@@ -11,9 +11,10 @@
 //   - setDesktopUploadActive: heartbeat that holds OS sleep + tray state
 //     while recording or uploads are pending (background uploading).
 // Every function is a safe no-op on the web build.
-import { getAllRecordings, addRecording } from './videoQueue';
+import { getAllRecordings, addRecording, restoreRecordingBlob } from './videoQueue';
 import { getDesktopApi } from './desktop';
 import type { DesktopRecordingMeta } from '../types/desktop';
+import { isUsableVideoBlob } from './uploadRetryPolicy';
 
 function extForMime(mimeType: string): string {
   return mimeType.includes('mp4') ? 'mp4' : 'webm';
@@ -21,10 +22,10 @@ function extForMime(mimeType: string): string {
 
 export async function mirrorRecordingToDisk(id: string, blob: Blob, meta: DesktopRecordingMeta): Promise<boolean> {
   const api = getDesktopApi();
-  if (!api) return false;
+  if (!api || !meta.ownerUid) return false;
   try {
     const data = await blob.arrayBuffer();
-    await api.saveRecording(id, extForMime(blob.type || meta.mimeType), data, meta);
+    await api.saveRecording(meta.ownerUid, id, extForMime(blob.type || meta.mimeType), data, meta);
     return true;
   } catch (err) {
     // Never break the queue: IndexedDB still holds the video, uploads retry
@@ -34,34 +35,40 @@ export async function mirrorRecordingToDisk(id: string, blob: Blob, meta: Deskto
   }
 }
 
-export async function reconcileDesktopMirror(): Promise<{ restored: number; pruned: number }> {
+export async function reconcileDesktopMirror(ownerUid?: string, ownerEmail?: string | null): Promise<{ restored: number; pruned: number }> {
   const api = getDesktopApi();
-  if (!api) return { restored: 0, pruned: 0 };
+  if (!api || !ownerUid) return { restored: 0, pruned: 0 };
   let restored = 0;
   try {
-    const [disk, records] = await Promise.all([api.listRecordings(), getAllRecordings()]);
-    const known = new Set(records.map((r) => r.id));
+    const [disk, records] = await Promise.all([api.listRecordings(ownerUid, ownerEmail || undefined), getAllRecordings()]);
+    const known = new Map(records.map((record) => [record.id, record]));
     for (const entry of disk) {
-      if (known.has(entry.id)) continue;
+      const existing = known.get(entry.id);
+      if (existing?.status === 'completed' || isUsableVideoBlob(existing?.blob)) continue;
       try {
-        const file = await api.readRecording(entry.id);
+        const file = await api.readRecording(ownerUid, entry.id);
         const mimeType = file.meta?.mimeType || (file.ext === 'mp4' ? 'video/mp4' : 'video/webm');
         const blob = new Blob([file.data], { type: mimeType });
+        if (!isUsableVideoBlob(blob)) continue;
         const meta = file.meta;
-        await addRecording({
-          id: file.id,
-          trackingId: meta?.trackingId || 'UNKNOWN',
-          stationId: meta?.stationId || 'UNKNOWN',
-          packerId: meta?.packerId || 'UNKNOWN_PACKER',
-          organizationId: meta?.organizationId,
-          orderId: meta?.orderId || undefined,
-          marketplace: meta?.marketplace || undefined,
-          blob,
-          timestamp: meta?.timestamp || entry.mtimeMs,
-          duration: meta?.duration || 0,
-        });
-        restored += 1;
-        known.add(entry.id);
+        if (existing) {
+          if (await restoreRecordingBlob(file.id, blob)) restored += 1;
+        } else {
+          const added = await addRecording({
+            id: file.id,
+            trackingId: meta?.trackingId || 'UNKNOWN',
+            stationId: meta?.stationId || 'UNKNOWN',
+            packerId: meta?.packerId || 'UNKNOWN_PACKER',
+            organizationId: meta?.organizationId,
+            orderId: meta?.orderId || undefined,
+            marketplace: meta?.marketplace || undefined,
+            blob,
+            timestamp: meta?.timestamp || entry.mtimeMs,
+            duration: meta?.duration || 0,
+          });
+          if (added) restored += 1;
+          known.set(entry.id, { id: file.id, status: 'pending', blob } as (typeof records)[number]);
+        }
       } catch (err) {
         console.warn(`Desktop mirror restore skipped for ${entry.id}:`, err instanceof Error ? err.message : err);
       }
@@ -69,27 +76,27 @@ export async function reconcileDesktopMirror(): Promise<{ restored: number; prun
   } catch (err) {
     console.warn('Desktop mirror reconcile skipped:', err instanceof Error ? err.message : err);
   }
-  const pruned = await pruneDesktopMirror();
+  const pruned = await pruneDesktopMirror(ownerUid);
   return { restored, pruned };
 }
 
-let lastPruneAt = 0;
+const lastPruneAtByOwner = new Map<string, number>();
 
-export async function pruneDesktopMirror(): Promise<number> {
+export async function pruneDesktopMirror(ownerUid?: string): Promise<number> {
   const api = getDesktopApi();
-  if (!api) return 0;
+  if (!api || !ownerUid) return 0;
   const now = Date.now();
   // Upload-success bursts fire per recording; one sweep covers them all.
-  if (now - lastPruneAt < 20_000) return 0;
-  lastPruneAt = now;
+  if (now - (lastPruneAtByOwner.get(ownerUid) || 0) < 20_000) return 0;
+  lastPruneAtByOwner.set(ownerUid, now);
   let pruned = 0;
   try {
-    const [disk, records] = await Promise.all([api.listRecordings(), getAllRecordings()]);
-    const known = new Set(records.map((r) => r.id));
+    const [disk, records] = await Promise.all([api.listRecordings(ownerUid), getAllRecordings()]);
+    const activeIds = new Set(records.filter((record) => record.status !== 'completed').map((record) => record.id));
     for (const entry of disk) {
-      if (known.has(entry.id)) continue;
+      if (activeIds.has(entry.id)) continue;
       try {
-        await api.deleteRecording(entry.id);
+        await api.deleteRecording(ownerUid, entry.id);
         pruned += 1;
       } catch {
         // Locked or vanished; next sweep retries.

@@ -12,7 +12,7 @@ import { getApiBaseUrl } from '../utils/apiBase';
 import { filterOwnedUploadRecords, getUploadIdentityScopeKey, isUploadScopeCurrent } from '../utils/uploadOwnership';
 import { normalizeScannedId, isDuplicateScan, classifyScan } from '../utils/scanFlow';
 import { resolveOrderContext, OrderContext, isBlockedOrderStatus, shouldAutoRefreshOrder, mergeRefreshedOrder, ORDER_REFRESH_MS, orderPieceCount, isVerifiedScanMatch } from '../utils/orderContext';
-import { maxRecordingSecondsForPieces } from '../utils/recordingDuration';
+import { effectiveItemCount, maxRecordingSecondsForPieces, remainingRecordingSeconds } from '../utils/recordingDuration';
 import { ScanMatchAlert } from '../components/ScanMatchAlert';
 import { isManagerOrAdminRole } from '../utils/roles';
 import { VIDEO_BITRATE_BPS, MIN_RECORDING_HEIGHT, pickRecordingBitrate } from '../utils/videoQueue';
@@ -128,21 +128,62 @@ function formatClock(seconds: number) {
   return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
 }
 
-// Ticks once a second on its own, so only this text re-renders.
-function RecordingTimer({ startedAt }: { startedAt: number | null }) {
+function useSecondTicker(active: boolean) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!startedAt) return;
+    if (!active) return;
     setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [startedAt]);
+  }, [active]);
+  return now;
+}
+
+// Ticks once a second on its own, so only this text re-renders.
+function RecordingTimer({ startedAt }: { startedAt: number | null }) {
+  const now = useSecondTicker(Boolean(startedAt));
   const seconds = startedAt ? Math.max(0, Math.floor((now - startedAt) / 1000)) : 0;
   return <>{formatClock(seconds)}</>;
 }
 
+interface RecordingLimitInfo {
+  startedAt: number;
+  limitSeconds: number;
+  items: number;
+  itemsKnown: boolean;
+  secondsPerItem: number;
+}
+
+function RecordingLimitBar({ limit }: { limit: RecordingLimitInfo | null }) {
+  const now = useSecondTicker(Boolean(limit));
+  if (!limit) return null;
+  const remaining = remainingRecordingSeconds(now, limit.startedAt, limit.limitSeconds);
+  const used = Math.min(1, Math.max(0, (now - limit.startedAt) / 1000 / limit.limitSeconds));
+  const urgent = remaining <= 10;
+  return (
+    <div className="flex flex-col gap-1.5" aria-live="off">
+      <div className="flex items-baseline justify-between gap-2 font-technical text-body-sm">
+        <span className="text-on-surface-variant">
+          Limit {formatClock(limit.limitSeconds).replace(/^00:/, '')}
+          <span className="text-secondary"> · {limit.items} item{limit.items === 1 ? '' : 's'}{limit.itemsKnown ? '' : ' (count unknown)'} × {limit.secondsPerItem}s</span>
+        </span>
+        <span className={urgent ? 'text-critical font-semibold' : 'text-on-surface font-medium'} title="Time left before auto-stop">
+          {formatClock(remaining).replace(/^00:/, '')} left
+        </span>
+      </div>
+      <div className="h-1.5 w-full rounded-full bg-surface-variant overflow-hidden" role="progressbar" aria-label="Recording time used" aria-valuemin={0} aria-valuemax={limit.limitSeconds} aria-valuenow={Math.round(used * limit.limitSeconds)}>
+        <div className={`h-full rounded-full transition-[width] duration-1000 ease-linear ${urgent ? 'bg-critical' : 'bg-primary'}`} style={{ width: `${used * 100}%` }} />
+      </div>
+    </div>
+  );
+}
+
 export default function PackingStation() {
-  const { stationId, station, currentUser, organizationId, role } = useAuth();
+  const { stationId, station, currentUser, organizationId, role, recordingSecondsPerItem } = useAuth();
+  const secondsPerItemRef = useRef(recordingSecondsPerItem);
+  secondsPerItemRef.current = recordingSecondsPerItem;
+  const [recordingLimit, setRecordingLimit] = useState<RecordingLimitInfo | null>(null);
+  const limitUpdaterRef = useRef<{ sessionId: string; trackingId: string; update: (pieces: number | null) => void } | null>(null);
   const uploadIdentity = { email: currentUser?.email, organizationId };
   const uploadIdentityScopeKey = getUploadIdentityScopeKey(currentUser?.uid, uploadIdentity);
   const uploadIdentityScopeRef = useRef(uploadIdentityScopeKey);
@@ -185,6 +226,11 @@ export default function PackingStation() {
   const [verifiedSkus, setVerifiedSkus] = useState<Set<string>>(new Set());
   // Multi-item pop-up: once per scanned parcel, as soon as its lines arrive.
   const parcelSummary = summarizeParcel(parcelCtx?.items);
+  useEffect(() => {
+    const updater = limitUpdaterRef.current;
+    if (!updater || !parcelCtx || parcelCtx.trackingId !== updater.trackingId) return;
+    updater.update(orderPieceCount(parcelCtx));
+  }, [parcelCtx]);
   const [multiAlertFor, setMultiAlertFor] = useState<string | null>(null);
   const multiAlertShownRef = useRef<string | null>(null);
   // Human station name for the burned-in watermark (never the operator
@@ -287,7 +333,7 @@ export default function PackingStation() {
       if (e.data.type === 'UPLOAD_SUCCESS' || e.data.type === 'UPLOAD_ERROR' || e.data.type === 'UPLOAD_PROGRESS') {
         updatePendingCount();
         // Desktop app: the uploaded video's disk copy is no longer needed.
-        if (e.data.type === 'UPLOAD_SUCCESS') void pruneDesktopMirror();
+        if (e.data.type === 'UPLOAD_SUCCESS' && currentUser?.uid) void pruneDesktopMirror(currentUser.uid);
       } else if (e.data.type === 'AUTH_REQUIRED') {
         void processQueueWithFreshToken(true);
       }
@@ -471,6 +517,7 @@ export default function PackingStation() {
               trackingId: record.trackingId,
               stationId: record.stationId,
               packerId: record.packerId,
+              ownerUid: currentUser?.uid || '',
               organizationId: record.organizationId,
               orderId: record.orderId ?? null,
               marketplace: record.marketplace ?? null,
@@ -493,10 +540,10 @@ export default function PackingStation() {
     recoverCrashedRecordings().finally(() => {
       // Desktop app: re-import any disk-mirrored videos missing from browser
       // storage, then drop disk copies of already-uploaded videos and kick FIFO uploads.
-      void reconcileDesktopMirror().then(({ restored }) => {
+      void reconcileDesktopMirror(currentUser?.uid || undefined, currentUser?.email).then(({ restored }) => {
         void updatePendingCount();
         if (restored > 0) {
-          workerRef.current?.postMessage({ type: 'PROCESS_QUEUE', payload: { forceResume: true } });
+          workerRef.current?.postMessage({ type: 'PROCESS_QUEUE', payload: {} });
         }
       }).catch(() => undefined);
     });
@@ -641,8 +688,24 @@ export default function PackingStation() {
     let actualHeight: number | undefined;
     let actualFps: number | undefined;
     let adaptiveBps: number = VIDEO_BITRATE_BPS;
-    const maxDurationSeconds = maxRecordingSecondsForPieces(options?.pieceCount ?? null);
+    // Fixed for this parcel when capture starts: a settings change mid-parcel
+    // never moves its deadline.
+    const secondsPerItem = secondsPerItemRef.current;
+    let itemsKnown = typeof options?.pieceCount === 'number' && options.pieceCount >= 1;
+    let limitItems = effectiveItemCount(options?.pieceCount ?? null);
+    let maxDurationSeconds = maxRecordingSecondsForPieces(options?.pieceCount ?? null, secondsPerItem);
+    let captureStartedAt = sessionStart;
     let autoStoppedByDurationLimit = false;
+    const stopForDurationLimit = () => {
+      if (autoStoppedByDurationLimit) return;
+      autoStoppedByDurationLimit = true;
+      if (mediaRecorderRef.current === mediaRecorder && mediaRecorder.state !== 'inactive') {
+        void stopRecording({ flushChunk: false });
+      } else if (mediaRecorder.state !== 'inactive') {
+        requestedStopsRef.current.add(mediaRecorder);
+        try { mediaRecorder.stop(); } catch { /* already stopping */ }
+      }
+    };
     try {
       // Watermarked camera feed for THIS parcel (see canvasWatermarker.ts).
       session = await watermarkerRef.current.startSession();
@@ -658,18 +721,33 @@ export default function PackingStation() {
         videoBitsPerSecond: adaptiveBps
       });
       mediaRecorder.start(2000); // Emit chunk every 2s
-      // Piece-count limit measured from capture start (sessionStart). The
-      // timer lives here, not in the upload queue, so outages never extend
-      // it. No verified piece count -> no duration limit (150 MB still caps).
-      // maxDurationSeconds / autoStoppedByDurationLimit declared above.
-      if (maxDurationSeconds) {
-        durationTimerRef.current = window.setTimeout(() => {
-          autoStoppedByDurationLimit = true;
-          if (mediaRecorderRef.current === mediaRecorder && mediaRecorder.state !== 'inactive') {
-            void stopRecording({ flushChunk: false });
+      // Item limit measured from the moment capture starts. The timer lives
+      // here, not in the upload queue, so outages never extend it; the chunk
+      // handler re-checks it in case a hidden window delays this timer.
+      captureStartedAt = Date.now();
+      durationTimerRef.current = window.setTimeout(stopForDurationLimit, maxDurationSeconds * 1000);
+      // Order lines that arrive after capture started (label just printed,
+      // 5-minute copy) can raise the count; a limit never shrinks.
+      limitUpdaterRef.current = {
+        sessionId,
+        trackingId: newTrackingId,
+        update: (pieces: number | null) => {
+          if (autoStoppedByDurationLimit || typeof pieces !== 'number' || pieces < 1) return;
+          const nextItems = effectiveItemCount(pieces);
+          const nextLimit = maxRecordingSecondsForPieces(nextItems, secondsPerItem);
+          itemsKnown = true;
+          if (nextLimit <= maxDurationSeconds) {
+            setRecordingLimit((prev) => (prev && prev.startedAt === captureStartedAt ? { ...prev, itemsKnown: true } : prev));
+            return;
           }
-        }, maxDurationSeconds * 1000);
-      }
+          limitItems = nextItems;
+          maxDurationSeconds = nextLimit;
+          if (durationTimerRef.current !== null) window.clearTimeout(durationTimerRef.current);
+          const remainingMs = Math.max(0, captureStartedAt + nextLimit * 1000 - Date.now());
+          durationTimerRef.current = window.setTimeout(stopForDurationLimit, remainingMs);
+          setRecordingLimit({ startedAt: captureStartedAt, limitSeconds: nextLimit, items: nextItems, itemsKnown: true, secondsPerItem });
+        },
+      };
     } catch (err) {
       console.error('Failed to start media recorder:', err);
       void session?.stop();
@@ -689,6 +767,9 @@ export default function PackingStation() {
     const sizeMonitor = new RecordingSizeMonitor(MAX_RECORDING_SIZE_BYTES);
     let autoStoppedBySizeLimit = false;
     mediaRecorder.ondataavailable = (e) => {
+      if (!autoStoppedByDurationLimit && Date.now() - captureStartedAt >= maxDurationSeconds * 1000) {
+        stopForDurationLimit();
+      }
       if (e.data.size > 0) {
         const seq = chunkSeq++;
         chunkWriteQueue = chunkWriteQueue
@@ -726,13 +807,14 @@ export default function PackingStation() {
       // the background; a page closed mid-save is picked up by crash
       // recovery on the next load (the chunks are already on disk).
       const recordId = sessionId;
-      const finishedDuration = Math.floor((Date.now() - sessionStart) / 1000);
+      const finishedDuration = Math.floor((Date.now() - captureStartedAt) / 1000);
       const unexpected = !requestedStopsRef.current.has(mediaRecorder);
       if (unexpected && mediaRecorderRef.current === mediaRecorder) {
         // Camera unplugged / pipeline failure: the recorder ended by itself.
         // Never leave the page saying "recording" while nothing is.
         setIsRecording(false);
         setRecordingStartedAt(null);
+        setRecordingLimit(null);
         playErrorBeep();
         const reason = pipelineErrorRef.current;
         pipelineErrorRef.current = null;
@@ -740,18 +822,20 @@ export default function PackingStation() {
           `Recording stopped by itself${reason ? ` (${reason})` : ''}. The video so far is saved — check the camera, then scan the parcel again.`,
           { duration: 10000 }
         );
-      } else if (autoStoppedByDurationLimit) {
+      } else if (autoStoppedByDurationLimit && mediaRecorderRef.current === mediaRecorder) {
         setIsRecording(false);
         setRecordingStartedAt(null);
+        setRecordingLimit(null);
         playErrorBeep();
         toast.error(
-          `Recording for ${newTrackingId || 'parcel'} reached its ${maxDurationSeconds}s piece limit and auto-stopped — uploading to server automatically.`,
+          `Recording for ${newTrackingId || 'parcel'} reached its ${maxDurationSeconds}s limit (${limitItems} item${limitItems === 1 ? '' : 's'} × ${secondsPerItem}s) and stopped. The video is saved and queued for upload.`,
           { id: `duration-limit-${recordId}`, duration: 10000 }
         );
         focusScanInput();
-      } else if (autoStoppedBySizeLimit) {
+      } else if (autoStoppedBySizeLimit && mediaRecorderRef.current === mediaRecorder) {
         setIsRecording(false);
         setRecordingStartedAt(null);
+        setRecordingLimit(null);
         playErrorBeep();
         toast.error(
           `Recording for ${newTrackingId || 'parcel'} reached ${MAX_RECORDING_SIZE_MB} MB and auto-stopped — uploading to server automatically.`,
@@ -759,10 +843,11 @@ export default function PackingStation() {
         );
         focusScanInput();
       }
-      if (durationTimerRef.current !== null) {
+      if (durationTimerRef.current !== null && mediaRecorderRef.current === mediaRecorder) {
         window.clearTimeout(durationTimerRef.current);
         durationTimerRef.current = null;
       }
+      if (limitUpdaterRef.current?.sessionId === sessionId) limitUpdaterRef.current = null;
       const statsPromise: Promise<RecordingStats | null> = session ? session.stop().catch(() => null) : Promise.resolve(null);
       if (activeSessionIdRef.current === sessionId) {
         activeSessionIdRef.current = null;
@@ -809,7 +894,7 @@ export default function PackingStation() {
             recordingStats: stats || undefined,
             scannedTrackingId: options?.scannedTrackingId || newTrackingId || 'UNKNOWN',
             blob,
-            timestamp: sessionStart,
+            timestamp: captureStartedAt,
             duration: finishedDuration
           });
           // Desktop app: every finished video is ALSO saved to local disk, so
@@ -819,10 +904,11 @@ export default function PackingStation() {
             trackingId: newTrackingId || 'UNKNOWN',
             stationId: STATION_ID,
             packerId: PACKER_ID,
+            ownerUid: currentUser?.uid || '',
             organizationId: resolvedOrgId,
             orderId: resolvedOrderId ?? null,
             marketplace: resolvedMarketplace ?? null,
-            timestamp: sessionStart,
+            timestamp: captureStartedAt,
             duration: finishedDuration,
             mimeType,
           });
@@ -840,7 +926,8 @@ export default function PackingStation() {
 
     mediaRecorderRef.current = mediaRecorder;
     setIsRecording(true);
-    setRecordingStartedAt(sessionStart);
+    setRecordingStartedAt(captureStartedAt);
+    setRecordingLimit({ startedAt: captureStartedAt, limitSeconds: maxDurationSeconds, items: limitItems, itemsKnown, secondsPerItem });
     setTrackingId(newTrackingId);
     setScanInput(''); // Clear input
     focusScanInput(); // Ready for the next parcel immediately
@@ -867,6 +954,7 @@ export default function PackingStation() {
       mediaRecorderRef.current.stop();
       setIsRecording(false);
       setRecordingStartedAt(null);
+      setRecordingLimit(null);
     } catch (err) {
       console.error("Failed to stop recording:", err);
       resolveStopRecordingRef.current?.();
@@ -1565,6 +1653,7 @@ export default function PackingStation() {
                 </span>
               )}
             </div>
+            <RecordingLimitBar limit={isRecording ? recordingLimit : null} />
           </div>
 
           {/* Order Details: marketplace, SKUs and photos from the Forward Scan copy */}

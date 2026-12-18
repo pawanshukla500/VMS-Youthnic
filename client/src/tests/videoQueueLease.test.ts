@@ -16,7 +16,9 @@ import {
   deleteRecording,
   forceRetryRecording,
   markRecordingFailed,
+  markRecordingCompleted,
   updateRecordingProgress,
+  addRecording,
 } from '../utils/videoQueue';
 
 const store = {
@@ -29,6 +31,9 @@ const store = {
     state.deletes.push(id);
     if (state.record?.id === id) state.record = undefined;
   }),
+  index: vi.fn(() => ({
+    getAll: vi.fn(async (status: string) => state.record?.status === status ? [{ ...state.record }] : []),
+  })),
 };
 
 const db = {
@@ -61,6 +66,7 @@ beforeEach(() => {
   store.get.mockClear();
   store.put.mockClear();
   store.delete.mockClear();
+  store.index.mockClear();
   db.delete.mockClear();
 });
 
@@ -103,5 +109,33 @@ describe('fenced upload queue operations', () => {
     await expect(deleteRecording('recording-1', 1)).resolves.toBe(false);
     expect(state.record?.id).toBe('recording-1');
     expect(state.deletes).toHaveLength(0);
+  });
+
+  it('marks an uploaded recording complete and removes only its blob after the current lease is confirmed', async () => {
+    const now = Date.now();
+    const generation = await claimRecordingForUpload('recording-1', now);
+    expect(generation).toBe(1);
+
+    await expect(markRecordingCompleted('recording-1', generation!, now)).resolves.toBe(true);
+    expect(state.record).toMatchObject({ status: 'completed', uploadProgress: 100, sizeBytes: 11, completedAt: now });
+    expect(state.record?.blob).toBeUndefined();
+    expect(state.deletes).toHaveLength(0);
+  });
+
+  it('does not overwrite an existing queue row when recording finalization is delivered twice', async () => {
+    const original = state.record;
+    const added = await addRecording({
+      id: original.id,
+      trackingId: original.trackingId,
+      stationId: original.stationId,
+      packerId: original.packerId,
+      blob: new Blob(['duplicate-bytes'], { type: 'video/webm' }),
+      timestamp: original.timestamp + 1,
+      duration: original.duration,
+    });
+
+    expect(added).toBe(false);
+    expect(state.record).toMatchObject({ status: 'pending', retryCount: 0, timestamp: original.timestamp });
+    expect(state.record?.blob).toBe(original.blob);
   });
 });

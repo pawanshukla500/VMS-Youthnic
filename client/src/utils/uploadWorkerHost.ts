@@ -46,15 +46,16 @@ export function acquireUploadWorker(onMessage: UploadWorkerMessageHandler): Work
 }
 
 export function releaseUploadWorker(onMessage: UploadWorkerMessageHandler): void {
-  listeners.delete(onMessage);
-  owners = Math.max(0, owners - 1);
+  if (listeners.delete(onMessage)) owners = Math.max(0, owners - 1);
   if (owners === 0 && shared) {
     const worker = shared;
-    shared = null;
-    // Route switch (Packing <-> Queue) re-acquires within the grace period
-    // and keeps this worker; a real tab close lets it die here.
+    // Keep the shared reference during the grace period: a route transition
+    // must reacquire this same worker, never start a second queue consumer.
     reapTimer = window.setTimeout(() => {
-      worker.terminate();
+      if (owners === 0 && shared === worker) {
+        worker.terminate();
+        shared = null;
+      }
       reapTimer = null;
     }, REAP_GRACE_MS);
   }

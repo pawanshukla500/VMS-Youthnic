@@ -9,15 +9,16 @@
 //   - auto-launch at login, single instance, auto-update
 import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, powerSaveBlocker, shell, protocol } from 'electron';
 import { autoUpdater } from 'electron-updater';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
-import { isSafeExternalUrl, isPathInsideDir } from './safeUrl';
+import { isSafeExternalUrl, isPathInsideDir, isTrustedRendererUrl } from './safeUrl';
 
 const APP_SCHEME = 'app';
 const APP_HOST = 'localhost';
 const APP_USER_MODEL_ID = 'shop.youthnic.pvms.packing';
 // Renderer dev server (must match `npm run electron:dev` in package.json).
-const DEV_URL = process.env.ELECTRON_DEV_URL || 'http://127.0.0.1:5173/packing';
+const DEV_URL = process.env.ELECTRON_DEV_URL || 'http://127.0.0.1:5173/';
 
 // Custom protocol must be privileged BEFORE app.ready() so BrowserRouter
 // routes, module workers, and fetch() all work from app:// URLs.
@@ -38,46 +39,106 @@ let isQuitting = false;
 
 // Videos mirrored to disk live under the OS user-data dir (NOT the browser
 // profile), so a browser storage eviction can never lose a packing video.
-function recordingsDir(): string {
-  const dir = path.join(app.getPath('userData'), 'pvms-recordings');
+function recordingsDir(ownerUid: string): string {
+  // Firebase UIDs are data, never path segments. Separate accounts in the
+  // same OS profile get independent disk-mirror folders.
+  const accountFolder = createHash('sha256').update(ownerUid).digest('hex');
+  const dir = path.join(app.getPath('userData'), 'pvms-recordings', accountFolder);
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
 
+function sanitizeOwnerUid(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const uid = value.trim();
+  return uid.length > 0 && uid.length <= 256 ? uid : null;
+}
+
+function sanitizeOwnerEmail(value: unknown): string | null {
+  return typeof value === 'string' && value.includes('@') && value.length <= 320 ? value.trim().toLowerCase() : null;
+}
+
+// Builds before per-account folders saved every recording in the shared
+// pvms-recordings root. Move only the files whose saved packer matches the
+// signed-in account; anything else stays where it is, never deleted.
+async function adoptLegacyRecordings(dir: string, ownerUid: string, ownerEmail: string | null): Promise<void> {
+  if (!ownerEmail) return;
+  const root = path.join(app.getPath('userData'), 'pvms-recordings');
+  let files: string[];
+  try {
+    files = await fs.promises.readdir(root);
+  } catch {
+    return;
+  }
+  for (const file of files) {
+    const match = /^([a-zA-Z0-9_-]{1,128})\.(mp4|webm)$/.exec(file);
+    if (!match) continue;
+    const id = match[1];
+    try {
+      const meta = JSON.parse(await fs.promises.readFile(path.join(root, `${id}.json`), 'utf8'));
+      const packer = typeof meta?.packerId === 'string' ? meta.packerId.trim().toLowerCase() : '';
+      if (packer !== ownerEmail) continue;
+      if (fs.existsSync(path.join(dir, file))) continue;
+      await fs.promises.writeFile(path.join(dir, `${id}.json`), JSON.stringify({ ...meta, ownerUid }));
+      await fs.promises.rename(path.join(root, file), path.join(dir, file));
+      await fs.promises.unlink(path.join(root, `${id}.json`)).catch(() => undefined);
+    } catch {
+      // Unreadable metadata: leave the legacy file untouched.
+    }
+  }
+}
+
 // Recording ids are uuids, but never trust the renderer for path building.
 function sanitizeRecordingId(id: unknown): string | null {
-  if (typeof id !== 'string') return null;
-  const clean = id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-  return clean || null;
+  return typeof id === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(id) ? id : null;
+}
+
+function isInternalRendererUrl(value: string): boolean {
+  let devOrigin: string | undefined;
+  if (!app.isPackaged) {
+    try { devOrigin = new URL(DEV_URL).origin; } catch { return false; }
+  }
+  return isTrustedRendererUrl(value, { appScheme: APP_SCHEME, appHost: APP_HOST, devOrigin, allowDev: !app.isPackaged });
+}
+
+function assertTrustedRenderer(event: any): void {
+  if (!mainWindow || event.sender !== mainWindow.webContents) throw new Error('Untrusted desktop renderer');
+  if (event.senderFrame && event.senderFrame !== event.sender.mainFrame) throw new Error('Subframes cannot access desktop storage');
+  const url = event.senderFrame?.url || event.sender.getURL();
+  if (!isInternalRendererUrl(url)) throw new Error('Desktop storage is available only to the PVMS app');
 }
 
 function registerMirrorIpc() {
   // Write via .tmp + atomic rename so a crash can never leave a half-written
   // video that a later reconcile would mistake for a complete recording.
-  ipcMain.handle('desktop:save-recording', async (_event, payload) => {
+  ipcMain.handle('desktop:save-recording', async (event, payload) => {
+    assertTrustedRenderer(event);
+    const ownerUid = sanitizeOwnerUid(payload?.ownerUid);
     const id = sanitizeRecordingId(payload?.id);
     const ext = payload?.ext === 'mp4' ? 'mp4' : 'webm';
     const data = payload?.data;
-    if (!id || !(data instanceof ArrayBuffer) || data.byteLength === 0) {
+    if (!ownerUid || !id || !(data instanceof ArrayBuffer) || data.byteLength === 0 || data.byteLength > 200 * 1024 * 1024) {
       throw new Error('Invalid recording payload');
     }
-    const dir = recordingsDir();
+    const dir = recordingsDir(ownerUid);
     const tmpPath = path.join(dir, `${id}.tmp`);
     const finalPath = path.join(dir, `${id}.${ext}`);
     const metaPath = path.join(dir, `${id}.json`);
     await fs.promises.writeFile(tmpPath, Buffer.from(data));
     await fs.promises.writeFile(
       metaPath,
-      JSON.stringify({ ...(payload?.meta ?? {}), ext, size: data.byteLength, savedAt: new Date().toISOString() })
+      JSON.stringify({ ...(payload?.meta ?? {}), ownerUid, ext, size: data.byteLength, savedAt: new Date().toISOString() })
     );
     await fs.promises.rename(tmpPath, finalPath);
     return { path: finalPath, size: data.byteLength };
   });
 
-  ipcMain.handle('desktop:read-recording', async (_event, payload) => {
+  ipcMain.handle('desktop:read-recording', async (event, payload) => {
+    assertTrustedRenderer(event);
+    const ownerUid = sanitizeOwnerUid(payload?.ownerUid);
     const id = sanitizeRecordingId(payload?.id);
-    if (!id) throw new Error('Invalid recording id');
-    const dir = recordingsDir();
+    if (!ownerUid || !id) throw new Error('Invalid recording request');
+    const dir = recordingsDir(ownerUid);
     const match = (await fs.promises.readdir(dir)).find((f) => f === `${id}.mp4` || f === `${id}.webm`);
     if (!match) throw new Error('Recording not found on disk');
     const buf = await fs.promises.readFile(path.join(dir, match));
@@ -87,12 +148,17 @@ function registerMirrorIpc() {
     } catch {
       meta = null;
     }
+    if (meta && meta.ownerUid !== undefined && meta.ownerUid !== ownerUid) throw new Error('Recording is not owned by this account');
     const exact = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
     return { id, ext: match.endsWith('.mp4') ? 'mp4' : 'webm', data: exact, meta };
   });
 
-  ipcMain.handle('desktop:list-recordings', async () => {
-    const dir = recordingsDir();
+  ipcMain.handle('desktop:list-recordings', async (event, payload) => {
+    assertTrustedRenderer(event);
+    const ownerUid = sanitizeOwnerUid(payload?.ownerUid);
+    if (!ownerUid) throw new Error('Invalid account identity');
+    const dir = recordingsDir(ownerUid);
+    await adoptLegacyRecordings(dir, ownerUid, sanitizeOwnerEmail(payload?.ownerEmail));
     const files = await fs.promises.readdir(dir);
     const entries = [];
     for (const file of files) {
@@ -114,10 +180,12 @@ function registerMirrorIpc() {
     return entries;
   });
 
-  ipcMain.handle('desktop:delete-recording', async (_event, payload) => {
+  ipcMain.handle('desktop:delete-recording', async (event, payload) => {
+    assertTrustedRenderer(event);
+    const ownerUid = sanitizeOwnerUid(payload?.ownerUid);
     const id = sanitizeRecordingId(payload?.id);
-    if (!id) throw new Error('Invalid recording id');
-    const dir = recordingsDir();
+    if (!ownerUid || !id) throw new Error('Invalid recording request');
+    const dir = recordingsDir(ownerUid);
     for (const name of [`${id}.mp4`, `${id}.webm`, `${id}.json`, `${id}.tmp`]) {
       try {
         await fs.promises.unlink(path.join(dir, name));
@@ -128,7 +196,10 @@ function registerMirrorIpc() {
     return { deleted: true };
   });
 
-  ipcMain.handle('desktop:get-version', () => app.getVersion());
+  ipcMain.handle('desktop:get-version', (event) => {
+    assertTrustedRenderer(event);
+    return app.getVersion();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -139,7 +210,12 @@ let sleepBlockerId: number | null = null;
 let lastUploadHeartbeat = 0;
 
 function registerUploadHoldIpc() {
-  ipcMain.on('desktop:upload-hold', (_event, payload) => {
+  ipcMain.on('desktop:upload-hold', (event, payload) => {
+    try {
+      assertTrustedRenderer(event);
+    } catch {
+      return;
+    }
     if (payload?.active !== true) return;
     lastUploadHeartbeat = Date.now();
     if (sleepBlockerId === null) {
@@ -180,6 +256,7 @@ const MIME_TYPES: Record<string, string> = {
   '.ttf': 'font/ttf',
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
+  '.md': 'text/markdown; charset=utf-8',
 };
 
 function registerAppProtocol() {
@@ -281,21 +358,19 @@ function createWindow() {
     },
   });
 
-  // Packing PCs open straight on the packing page (same route as the web app).
+  // Let the shared SPA resolve the correct landing page after verifying role.
   if (!app.isPackaged) {
     mainWindow.loadURL(DEV_URL);
     if (process.env.ELECTRON_DEVTOOLS === '1') mainWindow.webContents.openDevTools({ mode: 'detach' });
   } else {
-    mainWindow.loadURL(`${APP_SCHEME}://${APP_HOST}/packing`);
+    mainWindow.loadURL(`${APP_SCHEME}://${APP_HOST}/`);
     if (process.argv.includes('--kiosk')) mainWindow.setKiosk(true);
   }
 
   // External links (installer download, support pages) open in the real
   // browser — never navigate the app window away.
   const openExternally = (url: string) => {
-    if (url.startsWith(`${APP_SCHEME}://`) || url.startsWith('http://127.0.0.1:5173') || url.startsWith('http://localhost:5173')) {
-      return false;
-    }
+    if (isInternalRendererUrl(url)) return false;
     if (isSafeExternalUrl(url)) {
       void shell.openExternal(url);
     }

@@ -5,7 +5,8 @@ import { ErrorBoundary } from 'react-error-boundary';
 import Sidebar from './components/sidebar/Sidebar';
 import UploadWorkerManager from './components/UploadWorkerManager';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { defaultPathForRole, isAdminOnlyPath, isAdminRole, isManagerOrAdminRole, isPackerAllowedPath } from './utils/roles';
+import AccessCheckScreen, { AuthLoadingScreen } from './components/AccessCheckScreen';
+import { decideProtectedRoute } from './utils/authState';
 
 const PackingStation = lazy(() => import('./pages/PackingStation'));
 const VideoLibrary = lazy(() => import('./pages/VideoLibrary'));
@@ -24,6 +25,7 @@ const OrderImports = lazy(() => import('./pages/OrderImports'));
 const SyncedOrders = lazy(() => import('./pages/SyncedOrders'));
 const PublicVideo = lazy(() => import('./pages/PublicVideo'));
 const AjioWfr = lazy(() => import('./pages/AjioWfr'));
+const Docs = lazy(() => import('./pages/Docs'));
 
 function ErrorFallback({ error, resetErrorBoundary }: any) {
   return (
@@ -37,21 +39,19 @@ function ErrorFallback({ error, resetErrorBoundary }: any) {
 }
 
 function ProtectedLayout({ children }: { children: React.ReactNode }) {
-  const { currentUser, role } = useAuth();
+  const { currentUser, role, permissionStatus } = useAuth();
   const location = useLocation();
 
-  if (!currentUser) {
-    return <Navigate to="/login" replace />;
-  }
-
-  const packerAllowedPath = isPackerAllowedPath(location.pathname);
-  const canAccessAllRoutes = isManagerOrAdminRole(role);
-  if (!canAccessAllRoutes && !packerAllowedPath) {
-    return <Navigate to="/packing" replace />;
-  }
-  if (isAdminOnlyPath(location.pathname) && !isAdminRole(role)) {
-    return <Navigate to={defaultPathForRole(role)} replace />;
-  }
+  const decision = decideProtectedRoute({
+    hasUser: Boolean(currentUser),
+    status: permissionStatus,
+    role,
+    pathname: location.pathname,
+  });
+  if (decision.kind === 'loading') return <AuthLoadingScreen />;
+  if (decision.kind === 'login') return <Navigate to="/login" replace />;
+  if (decision.kind === 'access-error') return <AccessCheckScreen />;
+  if (decision.kind === 'redirect') return <Navigate to={decision.to} replace />;
 
   return (
     <>
@@ -75,6 +75,8 @@ export default function App() {
               <Route path="/login" element={<Login />} />
               {/* Public: one shared video, no login, no sidebar. */}
               <Route path="/share/:token" element={<PublicVideo />} />
+              {/* Public: the user guide (no operational data). */}
+              <Route path="/docs" element={<Docs />} />
               
               {/* Protected Routes with Sidebar */}
               <Route path="/" element={<ProtectedLayout><Dashboard /></ProtectedLayout>} />

@@ -126,6 +126,8 @@ import {
 import { buildShareUrl, isShareToken, newShareToken, publicVideoView } from './videoShare';
 import dotenv from 'dotenv';
 import { registerIntegrationApi } from './integrationApi';
+import { ensurePackingSettingsTable, loadPackingSettings, registerPackingSettingsRoutes, DEFAULT_RECORDING_SECONDS_PER_ITEM } from './packingSettings';
+import { verifyUploadedObject } from './uploadVerification';
 import { ensureIntegrationTables } from './integrationSchema';
 
 dotenv.config();
@@ -2550,6 +2552,9 @@ async function ensureRuntimeTables() {
   await pool.query(`ALTER TABLE meesho_settings ADD COLUMN IF NOT EXISTS flyer_linkup_changed_by UUID`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_meesho_settings_companion_token ON meesho_settings(companion_token)`);
 
+  // Admin-set recording allowance per physical item (packingSettings.ts).
+  await ensurePackingSettingsTable(pool);
+
   await pool.query(`
     CREATE TABLE IF NOT EXISTS audit_logs (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -2851,6 +2856,7 @@ async function repairExistingVideoAssets() {
 
 server.register(async (protectedRoutes) => {
   protectedRoutes.addHook('onRequest', requireAuth);
+  registerPackingSettingsRoutes(protectedRoutes, () => pool);
 
   // Single-use download tickets (see downloads.ts). A plain browser
   // navigation carries no login token, so the packing page button mints a
@@ -3023,6 +3029,20 @@ server.register(async (protectedRoutes) => {
     if (Number.isFinite(heightNum) && heightNum > 0 && heightNum < 720) {
       return reply.status(400).send({ error: 'height below MIN_RECORDING_HEIGHT (720)' });
     }
+
+    // The bytes must be in Storage, under this recording's own file name,
+    // before the row is written: the client deletes its local copy on 2xx.
+    const objectCheck = await verifyUploadedObject({
+      storagePath,
+      recordingId: id,
+      sizeBytes: sizeBytesNum,
+      uploaderUid: user.uid,
+      getMetadata: async () => {
+        const [meta] = await getStorage().bucket(firebaseStorageBucket).file(storagePath).getMetadata();
+        return meta as any;
+      },
+    });
+    if (!objectCheck.ok) return reply.status(objectCheck.status).send({ error: objectCheck.error });
     
     try {
       const mappingRes = await pool.query(
@@ -4394,7 +4414,8 @@ server.register(async (protectedRoutes) => {
   // Resync a single SKU image on-demand using OMSGuru API and database verification
   protectedRoutes.post<{ Body: { sku?: string } }>('/api/admin/sku-images/resync-sku', async (req, reply) => {
     const user = (req as any).user;
-    if (!isManagerOrAdmin(user)) return reply.status(403).send({ error: 'Manager access required' });
+    // Calls OMSGuru with the org's credentials: an OMSGuru sync, admin only.
+    if (!isAdmin(user)) return reply.status(403).send({ error: 'Admin access required' });
     const targetSku = typeof req.body?.sku === 'string' ? req.body.sku.trim() : '';
     if (!targetSku) return reply.status(400).send({ error: 'sku is required' });
 
@@ -6158,6 +6179,12 @@ server.register(async (protectedRoutes) => {
     } catch (err) {
       console.warn('Station lookup for /api/me skipped:', err instanceof Error ? err.message : err);
     }
+    let recordingSecondsPerItem = DEFAULT_RECORDING_SECONDS_PER_ITEM;
+    try {
+      recordingSecondsPerItem = (await loadPackingSettings(pool, user.organization_id)).recordingSecondsPerItem;
+    } catch (err) {
+      console.warn('Packing settings lookup for /api/me skipped:', err instanceof Error ? err.message : err);
+    }
     let claimsUpdated = false;
     try {
       claimsUpdated = await ensureOrgCustomClaims(
@@ -6178,7 +6205,7 @@ server.register(async (protectedRoutes) => {
       // Flyer scan was removed. Builds still running somewhere (an open
       // packing tab, the desktop app's bundled UI until it updates) read a
       // missing value as ON: tell them OFF until every station has updated.
-      packing: { autoFlyerScan: false },
+      packing: { autoFlyerScan: false, recordingSecondsPerItem },
       claimsUpdated,
     };
   });

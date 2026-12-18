@@ -46,7 +46,7 @@ npm run dev       # vite dev server
 npm run build     # tsc && vite build
 npm run preview   # vite preview
 npm run electron:build  # tsc -p electron/tsconfig.json -> electron-dist/
-npm run electron:dev    # vite + Electron shell against /packing (dev)
+npm run electron:dev    # vite + Electron shell at /; verified role selects landing page
 npm run dist      # build + package Windows NSIS installer -> release/
 ```
 
@@ -62,7 +62,8 @@ docker-compose -f docker-compose.hostinger.yml up --build
 - **All protected routes** require `Authorization: Bearer <firebase-id-token>`
 - **Multi-tenancy**: Every query filters by `organization_id` from auth context
 - **Video storage**: Firebase Storage (`packing-videos/` prefix), metadata in PostgreSQL `video_assets`
-- **Desktop app** (`client/electron/`): thin Electron shell around the same Vite build (packers only). Finished videos are mirrored to OS user-data disk via preload IPC (`desktopMirror.ts`); uploads still run through the same IndexedDB queue + worker. Installer served from `GET /api/downloads/latest` (login-gated, 302 to the Firebase Storage CDN); updater feed is the Firebase `desktop-releases/` base (VPS `/api/downloads/files/*` mirrors it); publish via `Release desktop app` workflow.
+- **Storage rules deployment**: `storage.rules` is a separate Firebase deployable; the application deploy workflow does not publish Firebase Storage rules. After an approved rules change, deploy and verify it through the owner-controlled Firebase release process.
+- **Desktop app** (`client/electron/`): thin Electron shell around the same Vite build; server-verified roles determine which pages each account can access. Finished videos are mirrored to an account-scoped OS user-data folder via preload IPC (`desktopMirror.ts`); uploads still run through the same IndexedDB queue + worker. Installer served from `GET /api/downloads/latest` (login-gated, 302 to the Firebase Storage CDN); updater feed is the Firebase `desktop-releases/` base (VPS `/api/downloads/files/*` mirrors it); publish via `Release desktop app` workflow.
 - **Database migrations**: Run via `migrate.ts` (creates tables + indexes), also auto-runs `ensureRuntimeTables()` on server start
 
 ## Environment Variables
@@ -107,8 +108,8 @@ docker-compose -f docker-compose.hostinger.yml up --build
 | `VITE_FIREBASE_*` | Firebase Web SDK config |
 
 ## Testing
-- **Server**: `npm test` runs vitest on `src/tests/**/*.test.ts` (currently 4 tests for auth middleware)
-- **Client**: vitest configured but no tests yet (`client/src/tests/stress.test.ts` exists)
+- **Server**: `npm test` runs the Vitest suite in `src/tests/**/*.test.ts`
+- **Client**: `npm test` runs the Vitest suite in `client/src/tests/`
 
 ## Roles
 - `ADMIN` = full access; `MANAGER` = everything except core controls:
@@ -368,12 +369,14 @@ docker-compose -f docker-compose.hostinger.yml up --build
   `canonicalTrackingId`, `matchKind`, `candidates`; recordings keep the
   original scan in `scannedTrackingId` (IndexedDB session + queue record).
 - Piece-count duration limit (`client/src/utils/recordingDuration.ts`):
-  capture starts after the scan resolves with a verified piece count
-  (sum of line quantities); auto-stop at 1 pc = 20 s, 4 pcs = 80 s,
-  10 pcs = 213 s, else 20 s/piece fallback (no other approved rule exists).
-  Measured from capture start, independent of the upload queue. The
-  "record anyway" override for unmatched scans has no verified count, so
-  only the 150 MB cap applies there.
+  capture starts after the scan resolves; the admin-configured default is
+  30 seconds per physical item (5–600 seconds allowed), summed across all
+  SKU lines and quantities under the tracking ID. Missing/invalid quantity
+  counts as one item; an unknown total uses one item until verified order
+  lines arrive. The timer starts at `MediaRecorder.start()`, is shown at the
+  station, and auto-stops/finalizes at the deadline. The limit is independent
+  of upload status; the 150 MB file cap also applies. Admin value is stored
+  in the per-organization `packing_settings` table.
 
 ## Order details on the packing page
 - Order context (marketplace, SKUs, photos) is looked up by tracking id only.
@@ -492,10 +495,11 @@ docker-compose -f docker-compose.hostinger.yml up --build
   workflow prints docker stats, OOM kills and log sizes.
 
 ## Database Schema (key tables)
-- `organizations`, `users`, `organization_members` (role: ADMIN/PACKER)
+- `organizations`, `users`, `organization_members` (role: ADMIN/MANAGER/PACKER)
 - `stations` (warehouse + code), `recording_sessions`, `video_assets`
 - `marketplace_order_mappings` (tracking_id → order_id + marketplace)
 - `marketplace_retention_policies` (video/data retention days per marketplace)
+- `packing_settings` (per-organization capture seconds per physical item)
 - `marketplace_orders` (Forward Scan copy + manual orders, 3 days, one row per AWB, `is_meesho`, `manual_override`)
 - `sku_images` (SKU photo links; `source` = forward-scan | manual | omsguru), `forward_scan_sync_state` (per-org health + photo cursor)
 - `omsguru_listings` (nightly listing copy), `omsguru_listing_sync_state` (cursor per channel), `sku_image_sync_runs` (run ledger)

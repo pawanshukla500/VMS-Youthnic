@@ -21,6 +21,7 @@ afterEach(() => {
 });
 
 const meta = {
+  ownerUid: 'firebase-user-1',
   trackingId: 'T1',
   stationId: 'S1',
   packerId: 'P1',
@@ -74,7 +75,8 @@ describe('desktop mirror (bridge)', () => {
     const ok = await mirrorRecordingToDisk('rec-1', new Blob(['x'], { type: 'video/mp4' }), meta);
     expect(ok).toBe(true);
     expect(saveRecording).toHaveBeenCalledTimes(1);
-    const [id, ext, data, sentMeta] = saveRecording.mock.calls[0];
+    const [ownerUid, id, ext, data, sentMeta] = saveRecording.mock.calls[0];
+    expect(ownerUid).toBe(meta.ownerUid);
     expect(id).toBe('rec-1');
     expect(ext).toBe('mp4');
     expect(data).toBeInstanceOf(ArrayBuffer);

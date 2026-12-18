@@ -1,20 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { FIFO_HEAD_HOLD_RETRIES, getNextRetryState, getRetryDelayMs, MAX_RETRY_DELAY_MS, ownsUploadLease, planAdminRetryCommand, planUploadClaim, planUploadFailure, resetForAdminRetry, selectNextFifoRecord, shouldAutoRetry, UPLOAD_LEASE_MS } from '../utils/uploadRetryPolicy';
+import { getNextRetryState, getRetryDelayMs, MAX_RETRY_DELAY_MS, ownsUploadLease, planAdminRetryCommand, planUploadClaim, planUploadFailure, resetForAdminRetry, selectNextFifoRecord, shouldAutoRetry, UPLOAD_LEASE_MS } from '../utils/uploadRetryPolicy';
 
 describe('automatic video upload retry policy', () => {
-  it('backs off exponentially and caps the delay at two minutes for rapid automatic recovery', () => {
-    expect(getRetryDelayMs(1)).toBe(10_000);
-    expect(getRetryDelayMs(2)).toBe(20_000);
-    expect(getRetryDelayMs(3)).toBe(30_000);
-    expect(getRetryDelayMs(4)).toBe(60_000);
-    expect(getRetryDelayMs(5)).toBe(120_000);
-    expect(getRetryDelayMs(20)).toBe(MAX_RETRY_DELAY_MS);
-    expect(MAX_RETRY_DELAY_MS).toBe(2 * 60 * 1000);
+  it('backs off exponentially with bounded jitter and a five-minute base cap', () => {
+    const midpoint = () => 0.5;
+    expect(getRetryDelayMs(1, midpoint)).toBe(10_000);
+    expect(getRetryDelayMs(2, midpoint)).toBe(20_000);
+    expect(getRetryDelayMs(3, midpoint)).toBe(40_000);
+    expect(getRetryDelayMs(4, midpoint)).toBe(80_000);
+    expect(getRetryDelayMs(5, midpoint)).toBe(160_000);
+    expect(getRetryDelayMs(6, midpoint)).toBe(300_000);
+    expect(getRetryDelayMs(20, midpoint)).toBe(300_000);
+    expect(getRetryDelayMs(1, () => 0)).toBe(8_000);
+    expect(getRetryDelayMs(6, () => 1)).toBe(MAX_RETRY_DELAY_MS);
+    expect(MAX_RETRY_DELAY_MS).toBe(6 * 60 * 1000);
   });
 
   it('persists the next retry deadline with the incremented retry count', () => {
-    expect(getNextRetryState(0, 1_000)).toEqual({ retryCount: 1, nextRetryAt: 11_000 });
-    expect(getNextRetryState(20, 1_000)).toEqual({ retryCount: 21, nextRetryAt: 121_000 });
+    expect(getNextRetryState(0, 1_000, () => 0.5)).toEqual({ retryCount: 1, nextRetryAt: 11_000 });
+    expect(getNextRetryState(20, 1_000, () => 0.5)).toEqual({ retryCount: 21, nextRetryAt: 301_000 });
   });
 
   it('continues retrying after the old dead-letter threshold when due', () => {
@@ -40,7 +44,7 @@ describe('automatic video upload retry policy', () => {
     expect(planUploadClaim({
       status: 'uploading', retryCount: 1, uploadProgress: 51,
       uploadLeaseUntil: now - 1, error: 'old attempt',
-    }, now)).toEqual({
+    }, now, () => 0.5)).toEqual({
       kind: 'retry-scheduled',
       changes: {
         status: 'failed', retryCount: 2,
@@ -65,8 +69,8 @@ describe('automatic video upload retry policy', () => {
     const now = 1_800_000_000_000;
     expect(planUploadFailure({
       status: 'uploading', retryCount: 3, uploadProgress: 72, uploadLeaseUntil: now + 50_000,
-    }, 'network failure', now)).toEqual({
-      status: 'failed', retryCount: 4, nextRetryAt: now + 60_000,
+    }, 'network failure', now, () => 0.5)).toEqual({
+      status: 'failed', retryCount: 4, nextRetryAt: now + 80_000,
       uploadLeaseUntil: undefined, error: 'network failure',
     });
   });
@@ -168,18 +172,18 @@ describe('automatic video upload retry policy', () => {
     ], now);
     expect(transientBackoffHead).toMatchObject({ kind: 'wait', waitMs: 5_000, head: { id: 'rec-old' } });
 
-    // After FIFO_HEAD_HOLD_RETRIES persistent failures, newer valid shipments can proceed while head waits for its <=2m timer.
+    // Repeated failure never lets a newer shipment jump ahead of the oldest.
     const persistentHead = selectNextFifoRecord([
-      { id: 'rec-old', status: 'failed', timestamp: 100, retryCount: FIFO_HEAD_HOLD_RETRIES, nextRetryAt: now + 30_000, blob },
+      { id: 'rec-old', status: 'failed', timestamp: 100, retryCount: 25, nextRetryAt: now + 30_000, blob },
       { id: 'rec-new', status: 'pending', timestamp: 200, retryCount: 0, blob },
     ], now);
-    expect(persistentHead).toMatchObject({ kind: 'ready', record: { id: 'rec-new' } });
+    expect(persistentHead).toMatchObject({ kind: 'wait', waitMs: 30_000, head: { id: 'rec-old' } });
 
-    // Corrupted 0-byte oldest rows never block newer valid shipments.
+    // Missing/corrupt oldest bytes block newer uploads instead of silently skipping data.
     const corruptHead = selectNextFifoRecord([
       { id: 'rec-corrupt', status: 'failed', timestamp: 50, retryCount: 0, nextRetryAt: now + 10_000, blob: new Blob([]) },
       { id: 'rec-valid', status: 'pending', timestamp: 100, retryCount: 0, blob },
     ], now);
-    expect(corruptHead).toMatchObject({ kind: 'ready', record: { id: 'rec-valid' } });
+    expect(corruptHead).toMatchObject({ kind: 'wait', head: { id: 'rec-corrupt' } });
   });
 });

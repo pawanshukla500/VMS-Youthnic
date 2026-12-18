@@ -1,15 +1,10 @@
 export type UploadQueueStatus = 'pending' | 'uploading' | 'failed' | 'completed';
 
-const RETRY_DELAYS_MS = [
-  10_000,
-  20_000,
-  30_000,
-  60_000,
-  2 * 60_000,
-] as const;
-
-export const MAX_RETRY_DELAY_MS = RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1];
-export const FIFO_HEAD_HOLD_RETRIES = 3;
+const INITIAL_RETRY_DELAY_MS = 10_000;
+const MAX_RETRY_BASE_DELAY_MS = 5 * 60_000;
+const RETRY_JITTER_RATIO = 0.2;
+// The 20% upper jitter on the five-minute base is the longest scheduled wait.
+export const MAX_RETRY_DELAY_MS = 6 * 60_000;
 export const UPLOAD_LEASE_MS = 10 * 60_000;
 
 export interface UploadClaimState {
@@ -53,14 +48,14 @@ export type UploadClaimPlan = {
 };
 
 /** Pure state transition used inside an IndexedDB readwrite claim transaction. */
-export function planUploadClaim(record: UploadClaimState, now = Date.now()): UploadClaimPlan {
+export function planUploadClaim(record: UploadClaimState, now = Date.now(), random = Math.random): UploadClaimPlan {
   if (record.status === 'completed') return { kind: 'blocked', changes: {} };
 
   if (record.status === 'uploading') {
     if (Number.isFinite(record.uploadLeaseUntil) && Number(record.uploadLeaseUntil) > now) {
       return { kind: 'blocked', changes: {} };
     }
-    const retry = getNextRetryState(record.retryCount || 0, now);
+    const retry = getNextRetryState(record.retryCount || 0, now, random);
     return {
       kind: 'retry-scheduled',
       changes: {
@@ -89,19 +84,23 @@ export function planUploadClaim(record: UploadClaimState, now = Date.now()): Upl
   };
 }
 
-/** Delay for the next automatic retry. Retries keep running indefinitely. */
-export function getRetryDelayMs(retryCount: number): number {
+/** Exponential retry delay with bounded jitter. Retries keep running indefinitely. */
+export function getRetryDelayMs(retryCount: number, random = Math.random): number {
   const attemptIndex = Math.max(0, Math.floor(Number(retryCount) || 0) - 1);
-  return RETRY_DELAYS_MS[Math.min(attemptIndex, RETRY_DELAYS_MS.length - 1)];
+  const base = Math.min(INITIAL_RETRY_DELAY_MS * (2 ** Math.min(attemptIndex, 10)), MAX_RETRY_BASE_DELAY_MS);
+  const sample = Number(random());
+  const unit = Number.isFinite(sample) ? Math.min(1, Math.max(0, sample)) : 0.5;
+  const jitter = 1 - RETRY_JITTER_RATIO + (2 * RETRY_JITTER_RATIO * unit);
+  return Math.min(MAX_RETRY_DELAY_MS, Math.round(base * jitter));
 }
 
-export function getNextRetryState(retryCount: number, now = Date.now()): { retryCount: number; nextRetryAt: number } {
+export function getNextRetryState(retryCount: number, now = Date.now(), random = Math.random): { retryCount: number; nextRetryAt: number } {
   const nextCount = Math.max(0, Math.floor(Number(retryCount) || 0)) + 1;
-  return { retryCount: nextCount, nextRetryAt: now + getRetryDelayMs(nextCount) };
+  return { retryCount: nextCount, nextRetryAt: now + getRetryDelayMs(nextCount, random) };
 }
 
-export function planUploadFailure(record: UploadClaimState, error: string, now = Date.now()): Partial<UploadClaimState> {
-  const retry = getNextRetryState(record.retryCount || 0, now);
+export function planUploadFailure(record: UploadClaimState, error: string, now = Date.now(), random = Math.random): Partial<UploadClaimState> {
+  const retry = getNextRetryState(record.retryCount || 0, now, random);
   return {
     status: 'failed',
     retryCount: retry.retryCount,
@@ -214,21 +213,20 @@ export type FifoSelection<T extends FifoCandidateRecord> =
 
 /**
  * Select the next recording to upload on a strict FIFO (oldest-recorded-first) basis.
- * Holds newer shipments behind the oldest active recording while it has an active upload
- * lease or is in early transient backoff, and falls back only after FIFO_HEAD_HOLD_RETRIES
- * or if a record has an unusable local blob.
+ * A live upload lease, retry backoff, or missing local blob holds every newer
+ * shipment. Missing bytes are never silently bypassed or discarded.
  */
 export function selectNextFifoRecord<T extends FifoCandidateRecord>(
   oldestFirst: T[],
   now = Date.now(),
 ): FifoSelection<T> {
-  const usable = oldestFirst.filter((record) => {
-    if (record.status === 'completed') return false;
-    return !('blob' in record) || isUsableVideoBlob(record.blob);
-  });
-  if (usable.length === 0) return { kind: 'empty' };
+  const incomplete = oldestFirst.filter((record) => record.status !== 'completed');
+  if (incomplete.length === 0) return { kind: 'empty' };
 
-  const head = usable[0];
+  const head = incomplete[0];
+  if ('blob' in head && !isUsableVideoBlob(head.blob)) {
+    return { kind: 'wait', waitMs: 15_000, head };
+  }
   if (head.status === 'uploading') {
     if (Number.isFinite(head.uploadLeaseUntil) && Number(head.uploadLeaseUntil) > now) {
       return {
@@ -244,32 +242,8 @@ export function selectNextFifoRecord<T extends FifoCandidateRecord>(
     return { kind: 'ready', record: head };
   }
 
-  // Head is in retry backoff (nextRetryAt > now): hold strict FIFO during early transient retries
-  // so newer shipments do not leapfrog older shipments.
-  if ((head.retryCount || 0) < FIFO_HEAD_HOLD_RETRIES) {
-    return {
-      kind: 'wait',
-      waitMs: Math.max(50, Number(head.nextRetryAt) - now),
-      head,
-    };
-  }
-
-  for (let i = 1; i < usable.length; i += 1) {
-    const candidate = usable[i];
-    if (shouldAutoRetry(candidate.status, candidate.retryCount || 0, candidate.nextRetryAt, now, candidate.uploadLeaseUntil)) {
-      return { kind: 'ready', record: candidate };
-    }
-  }
-
-  let earliestNextRetry = Number(head.nextRetryAt);
-  for (let i = 1; i < usable.length; i += 1) {
-    const t = usable[i].nextRetryAt;
-    if (Number.isFinite(t) && (!Number.isFinite(earliestNextRetry) || Number(t) < earliestNextRetry)) {
-      earliestNextRetry = Number(t);
-    }
-  }
-  const waitMs = Number.isFinite(earliestNextRetry)
-    ? Math.max(50, earliestNextRetry - now)
+  const waitMs = Number.isFinite(head.nextRetryAt)
+    ? Math.max(50, Number(head.nextRetryAt) - now)
     : 15_000;
   return { kind: 'wait', waitMs, head };
 }

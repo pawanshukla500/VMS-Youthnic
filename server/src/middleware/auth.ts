@@ -106,6 +106,44 @@ export function resolveUserPassword(provided: unknown): { password: string } | {
   return { password: provided };
 }
 
+// A password reset revokes refresh tokens, but an already-issued ID token
+// stays valid for up to an hour unless it is checked against the account's
+// revocation time. One account lookup per uid per minute keeps that cheap;
+// if the lookup itself fails the request proceeds (Firebase outage must not
+// lock every station out).
+export const REVOCATION_CACHE_MS = 60_000;
+const revocationCache = new Map<string, { validAfterMs: number; disabled: boolean; checkedAt: number }>();
+
+export function resetRevocationCache(): void {
+  revocationCache.clear();
+}
+
+export async function isIdTokenRevoked(
+  decoded: { uid: string; auth_time?: number },
+  lookup: (uid: string) => Promise<{ tokensValidAfterTime?: string; disabled?: boolean }>,
+  now = Date.now(),
+): Promise<boolean> {
+  let entry = revocationCache.get(decoded.uid);
+  if (!entry || now - entry.checkedAt > REVOCATION_CACHE_MS) {
+    try {
+      const record = await lookup(decoded.uid);
+      const validAfterMs = record.tokensValidAfterTime ? Date.parse(record.tokensValidAfterTime) : 0;
+      entry = { validAfterMs: Number.isFinite(validAfterMs) ? validAfterMs : 0, disabled: Boolean(record.disabled), checkedAt: now };
+      revocationCache.set(decoded.uid, entry);
+      if (revocationCache.size > 5000) revocationCache.delete(revocationCache.keys().next().value as string);
+    } catch (err: any) {
+      // A deleted account is a definite answer, not an outage.
+      if (err?.code === 'auth/user-not-found' || err?.errorInfo?.code === 'auth/user-not-found') return true;
+      console.warn('Token revocation check skipped:', err instanceof Error ? err.message : err);
+      return false;
+    }
+  }
+  if (entry.disabled) return true;
+  const authTimeMs = Number(decoded.auth_time) * 1000;
+  // tokensValidAfterTime has 1-second precision, like auth_time.
+  return Number.isFinite(authTimeMs) && entry.validAfterMs > 0 && authTimeMs < entry.validAfterMs;
+}
+
 export const authMiddleware = (pool: Pool) => async (request: FastifyRequest, reply: FastifyReply) => {
   const authHeader = request.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -124,8 +162,13 @@ export const authMiddleware = (pool: Pool) => async (request: FastifyRequest, re
   }
 
   try {
-    const decodedToken = await getAuth().verifyIdToken(token);
+    const firebaseAuth = getAuth();
+    const decodedToken = await firebaseAuth.verifyIdToken(token);
     const firebaseUid = decodedToken.uid;
+    if (typeof (firebaseAuth as any).getUser === 'function'
+      && await isIdTokenRevoked(decodedToken, (uid) => firebaseAuth.getUser(uid))) {
+      return reply.status(401).send({ error: 'Unauthorized: Session ended, sign in again' });
+    }
 
     // Look up the user in PostgreSQL
     const res = await pool.query(

@@ -10,13 +10,36 @@ service firebase.storage {
       return isSignedIn() && request.auth.token.orgId == orgId;
     }
 
+    function isValidVideo() {
+      return request.resource.contentType.matches('video/.*')
+        && request.resource.size > 0
+        && request.resource.size <= 500 * 1024 * 1024
+        && request.resource.metadata.get('recordingSessionId', null) is string
+        && request.resource.name.matches('.*/' + request.resource.metadata.recordingSessionId + '[.](mp4|webm)$');
+    }
+
+    // The upload's uploaderUid must be the caller. Older desktop builds did
+    // not send it; they are identified by operatorUid (the packer's email).
+    function claimsCaller(metadata) {
+      return metadata.get('uploaderUid', null) == request.auth.uid
+        || (metadata.get('uploaderUid', null) == null
+            && metadata.get('operatorUid', '') == request.auth.token.email);
+    }
+
     // Packing videos are tenant-scoped: packing-videos/{orgId}/...
     // orgId is a Firebase Auth custom claim set by GET /api/me.
     match /packing-videos/{orgId}/{allPaths=**} {
-      allow read: if isOrgMember(orgId);
-      allow write: if isOrgMember(orgId)
-                   && request.resource.contentType.matches('video/.*')
-                   && request.resource.size <= 500 * 1024 * 1024;
+      // Browsers never read videos directly: playback and downloads use
+      // short-lived signed URLs minted by the server after its role checks.
+      allow read: if false;
+      allow create: if isOrgMember(orgId) && isValidVideo() && claimsCaller(request.resource.metadata);
+      // Re-uploading an interrupted file is allowed only for the account
+      // that wrote it; nobody can overwrite another packer's video.
+      allow update: if isOrgMember(orgId) && isValidVideo()
+                    && claimsCaller(resource.metadata)
+                    && claimsCaller(request.resource.metadata)
+                    && resource.metadata.get('recordingSessionId', null) == request.resource.metadata.recordingSessionId;
+      allow delete: if false;
     }
   }
 }

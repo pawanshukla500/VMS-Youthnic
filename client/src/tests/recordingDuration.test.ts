@@ -1,42 +1,79 @@
 import { describe, it, expect } from 'vitest';
 import {
+  DEFAULT_SECONDS_PER_ITEM,
+  effectiveItemCount,
+  MAX_COUNTED_ITEMS,
+  MAX_RECORDING_LIMIT_SECONDS,
   maxRecordingSecondsForPieces,
+  normalizeSecondsPerItem,
   recordingDurationLimitReached,
+  remainingRecordingSeconds,
   shipmentPieceCount,
 } from '../utils/recordingDuration';
 
 describe('maxRecordingSecondsForPieces', () => {
-  it('uses the approved values for 1, 4 and 10 pieces', () => {
-    expect(maxRecordingSecondsForPieces(1)).toBe(20);
-    expect(maxRecordingSecondsForPieces(4)).toBe(80);
-    expect(maxRecordingSecondsForPieces(10)).toBe(213);
+  it('defaults to 30 seconds per physical item', () => {
+    expect(DEFAULT_SECONDS_PER_ITEM).toBe(30);
+    expect(maxRecordingSecondsForPieces(1)).toBe(30);
+    expect(maxRecordingSecondsForPieces(2)).toBe(60);
+    expect(maxRecordingSecondsForPieces(3)).toBe(90);
+    expect(maxRecordingSecondsForPieces(5)).toBe(150);
+    expect(maxRecordingSecondsForPieces(10)).toBe(300);
   });
 
-  it('falls back to 20 seconds per piece for unlisted quantities', () => {
-    expect(maxRecordingSecondsForPieces(2)).toBe(40);
-    expect(maxRecordingSecondsForPieces(3)).toBe(60);
-    expect(maxRecordingSecondsForPieces(5)).toBe(100);
-    expect(maxRecordingSecondsForPieces(9)).toBe(180);
-    expect(maxRecordingSecondsForPieces(11)).toBe(220);
+  it('uses the admin-configured allowance per item', () => {
+    expect(maxRecordingSecondsForPieces(4, 45)).toBe(180);
+    expect(maxRecordingSecondsForPieces(1, 20)).toBe(20);
   });
 
-  it('returns null when the piece count is not verified', () => {
-    expect(maxRecordingSecondsForPieces(null)).toBeNull();
-    expect(maxRecordingSecondsForPieces(undefined)).toBeNull();
-    expect(maxRecordingSecondsForPieces(0)).toBeNull();
-    expect(maxRecordingSecondsForPieces(-2)).toBeNull();
-    expect(maxRecordingSecondsForPieces(Number.NaN)).toBeNull();
+  it('falls back to the default for an unusable setting', () => {
+    expect(maxRecordingSecondsForPieces(2, 0)).toBe(60);
+    expect(maxRecordingSecondsForPieces(2, Number.NaN)).toBe(60);
+    expect(maxRecordingSecondsForPieces(2, 100000)).toBe(60);
+  });
+
+  it('treats a missing or invalid item count as 1 item', () => {
+    expect(maxRecordingSecondsForPieces(null)).toBe(30);
+    expect(maxRecordingSecondsForPieces(undefined)).toBe(30);
+    expect(maxRecordingSecondsForPieces(0)).toBe(30);
+    expect(maxRecordingSecondsForPieces(-2)).toBe(30);
+    expect(maxRecordingSecondsForPieces(Number.NaN)).toBe(30);
+  });
+
+  it('bounds runaway quantities', () => {
+    expect(effectiveItemCount(1e9)).toBe(MAX_COUNTED_ITEMS);
+    expect(maxRecordingSecondsForPieces(1e9, 600)).toBe(MAX_RECORDING_LIMIT_SECONDS);
+  });
+});
+
+describe('normalizeSecondsPerItem', () => {
+  it('accepts whole seconds in range', () => {
+    expect(normalizeSecondsPerItem(30)).toBe(30);
+    expect(normalizeSecondsPerItem('45')).toBe(45);
+    expect(normalizeSecondsPerItem(12.9)).toBe(12);
+  });
+  it('rejects out-of-range and non-numbers', () => {
+    expect(normalizeSecondsPerItem(4)).toBeNull();
+    expect(normalizeSecondsPerItem(601)).toBeNull();
+    expect(normalizeSecondsPerItem('abc')).toBeNull();
+    expect(normalizeSecondsPerItem(null)).toBeNull();
   });
 });
 
 describe('shipmentPieceCount', () => {
-  it('counts every unit, including multiple units of the same SKU', () => {
+  it('counts every unit across SKUs, including repeats of one SKU', () => {
     expect(shipmentPieceCount([{ quantity: 2 }, { quantity: 1 }, { quantity: 3 }])).toBe(6);
     expect(shipmentPieceCount([{ quantity: 1 }])).toBe(1);
     expect(shipmentPieceCount([{ quantity: 4 }])).toBe(4);
   });
 
-  it('returns null without lines (piece count not yet verified)', () => {
+  it('counts a line with a missing or invalid quantity as one item', () => {
+    expect(shipmentPieceCount([{ quantity: 0 }, { quantity: 2 }])).toBe(3);
+    expect(shipmentPieceCount([{ quantity: Number.NaN }])).toBe(1);
+    expect(shipmentPieceCount([{}])).toBe(1);
+  });
+
+  it('returns null without lines (item count unknown)', () => {
     expect(shipmentPieceCount([])).toBeNull();
     expect(shipmentPieceCount(null)).toBeNull();
     expect(shipmentPieceCount(undefined)).toBeNull();
@@ -47,15 +84,21 @@ describe('recordingDurationLimitReached', () => {
   const start = 1_000_000;
 
   it('triggers at the limit measured from capture start', () => {
-    expect(recordingDurationLimitReached(start + 19_999, start, 1)).toBe(false);
-    expect(recordingDurationLimitReached(start + 20_000, start, 1)).toBe(true);
-    expect(recordingDurationLimitReached(start + 79_999, start, 4)).toBe(false);
-    expect(recordingDurationLimitReached(start + 80_000, start, 4)).toBe(true);
-    expect(recordingDurationLimitReached(start + 212_999, start, 10)).toBe(false);
-    expect(recordingDurationLimitReached(start + 213_000, start, 10)).toBe(true);
+    expect(recordingDurationLimitReached(start + 29_999, start, 1)).toBe(false);
+    expect(recordingDurationLimitReached(start + 30_000, start, 1)).toBe(true);
+    expect(recordingDurationLimitReached(start + 299_999, start, 10)).toBe(false);
+    expect(recordingDurationLimitReached(start + 300_000, start, 10)).toBe(true);
   });
 
-  it('never triggers without a verified piece count', () => {
-    expect(recordingDurationLimitReached(start + 999_000, start, null)).toBe(false);
+  it('applies the 1-item limit when the count is unknown', () => {
+    expect(recordingDurationLimitReached(start + 30_000, start, null)).toBe(true);
+  });
+});
+
+describe('remainingRecordingSeconds', () => {
+  it('counts down and never goes negative', () => {
+    expect(remainingRecordingSeconds(1_000, 1_000, 30)).toBe(30);
+    expect(remainingRecordingSeconds(11_500, 1_000, 30)).toBe(20);
+    expect(remainingRecordingSeconds(99_000, 1_000, 30)).toBe(0);
   });
 });
