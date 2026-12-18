@@ -49,7 +49,9 @@ function recordingsDir(ownerUid: string): string {
 }
 
 function sanitizeOwnerUid(value: unknown): string | null {
-  return typeof value === 'string' && value.trim().length > 0 && value.length <= 256 ? value : null;
+  if (typeof value !== 'string') return null;
+  const uid = value.trim();
+  return uid.length > 0 && uid.length <= 256 ? uid : null;
 }
 
 function sanitizeOwnerEmail(value: unknown): string | null {

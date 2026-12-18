@@ -29,6 +29,11 @@ describe('ID token revocation check', () => {
     expect(lookup).toHaveBeenCalledTimes(2);
   });
 
+  it('rejects tokens of deleted accounts', async () => {
+    const lookup = async () => { throw Object.assign(new Error('no user'), { code: 'auth/user-not-found' }); };
+    await expect(isIdTokenRevoked({ uid: 'u5', auth_time: authTime }, lookup, now)).resolves.toBe(true);
+  });
+
   it('lets the request through when the lookup itself fails', async () => {
     await expect(isIdTokenRevoked({ uid: 'u4', auth_time: authTime }, async () => { throw new Error('down'); }, now)).resolves.toBe(false);
   });

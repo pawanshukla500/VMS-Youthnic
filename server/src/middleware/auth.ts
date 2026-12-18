@@ -131,7 +131,9 @@ export async function isIdTokenRevoked(
       entry = { validAfterMs: Number.isFinite(validAfterMs) ? validAfterMs : 0, disabled: Boolean(record.disabled), checkedAt: now };
       revocationCache.set(decoded.uid, entry);
       if (revocationCache.size > 5000) revocationCache.delete(revocationCache.keys().next().value as string);
-    } catch (err) {
+    } catch (err: any) {
+      // A deleted account is a definite answer, not an outage.
+      if (err?.code === 'auth/user-not-found' || err?.errorInfo?.code === 'auth/user-not-found') return true;
       console.warn('Token revocation check skipped:', err instanceof Error ? err.message : err);
       return false;
     }
