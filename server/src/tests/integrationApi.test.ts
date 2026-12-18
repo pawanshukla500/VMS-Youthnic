@@ -277,6 +277,7 @@ describe('Integration API against isolated PostgreSQL', () => {
     expect(spec.openapi).toBe('3.0.3');
     expect(Object.keys(spec.paths)).toHaveLength(7);
     for (const path of Object.keys(spec.paths)) {
+      expect(spec.paths[path].get.responses['503'].content['application/json'].example.error.code).toBe('SERVICE_UNAVAILABLE');
       const res = await get('/api/v1' + path.replace('{id}', VIDEO).replace('{trackingId}', 'SF4729054594FPL'), key);
       expect(res.statusCode).toBe(200);
       expect(res.json()).toHaveProperty('data');

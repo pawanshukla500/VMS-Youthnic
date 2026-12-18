@@ -123,7 +123,7 @@ export function integrationOpenApi() {
         ['429', 'Rate limit exceeded; honor Retry-After.'], ['500', 'Internal error.'], ['503', 'Video storage unavailable.'],
       ].map(([status, description]) => [status, { description, content: { 'application/json': {
         schema: status === '200' ? successSchema : ref('Error'),
-        example: status === '200' ? integrationExamples[e.kind] : { error: { code: status === '403' ? 'FORBIDDEN' : status === '401' ? 'UNAUTHORIZED' : status === '400' ? 'INVALID_REQUEST' : status === '404' ? 'NOT_FOUND' : status === '429' ? 'RATE_LIMITED' : 'INTERNAL_ERROR',
+        example: status === '200' ? integrationExamples[e.kind] : { error: { code: status === '403' ? 'FORBIDDEN' : status === '401' ? 'UNAUTHORIZED' : status === '400' ? 'INVALID_REQUEST' : status === '404' ? 'NOT_FOUND' : status === '429' ? 'RATE_LIMITED' : status === '503' ? 'SERVICE_UNAVAILABLE' : 'INTERNAL_ERROR',
           message: description, requestId: 'req-1' } },
       } } }])) ,
     } };
