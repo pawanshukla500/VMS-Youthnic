@@ -102,3 +102,20 @@ describe('remainingRecordingSeconds', () => {
     expect(remainingRecordingSeconds(99_000, 1_000, 30)).toBe(0);
   });
 });
+
+describe('quantity rule: 30 s per physical item', () => {
+  const start = 5_000_000;
+  const cases: Array<[string, { quantity?: unknown }[], number]> = [
+    ['1 item', [{ quantity: 1 }], 30],
+    ['2 units of one SKU', [{ quantity: 2 }], 60],
+    ['2 SKUs x1', [{ quantity: 1 }, { quantity: 1 }], 60],
+    ['3 units of one SKU', [{ quantity: 3 }], 90],
+    ['SKU x1 + SKU x2', [{ quantity: 1 }, { quantity: 2 }], 90],
+  ];
+  it.each(cases)('%s stops exactly at its limit', (_label, lines, limit) => {
+    const pieces = shipmentPieceCount(lines);
+    expect(maxRecordingSecondsForPieces(pieces)).toBe(limit);
+    expect(recordingDurationLimitReached(start + limit * 1000 - 1, start, pieces)).toBe(false);
+    expect(recordingDurationLimitReached(start + limit * 1000, start, pieces)).toBe(true);
+  });
+});
