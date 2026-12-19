@@ -13,6 +13,7 @@ interface AdminUploadQueueRow extends AdminQueueSearchRow {
   device_id: string;
   packer_name: string;
   packer_email: string | null;
+  assigned_station_code?: string | null;
   tracking_id: string;
   order_id: string | null;
   marketplace: string | null;
@@ -102,6 +103,29 @@ export default function AdminUploadQueuePanel() {
   const [clearingMode, setClearingMode] = useState<'stale' | 'all' | null>(null);
   const [pendingClear, setPendingClear] = useState<'stale' | 'all' | null>(null);
   const refreshQueueRef = useRef<() => Promise<void>>(async () => {});
+  const devices = useMemo(() => {
+    const grouped = new Map<string, {
+      key: string; name: string; station: string; deviceId: string;
+      online: boolean; seen: string; pending: number; uploading: number; failed: number;
+    }>();
+    for (const row of rows) {
+      const key = `${row.operator_user_id}:${row.device_id}`;
+      const group = grouped.get(key) || {
+        key, name: row.packer_name, station: row.assigned_station_code || 'Unassigned',
+        deviceId: row.device_id, online: row.device_online, seen: row.last_seen_at,
+        pending: 0, uploading: 0, failed: 0,
+      };
+      if (row.last_seen_at > group.seen) {
+        group.seen = row.last_seen_at;
+        group.online = row.device_online;
+      }
+      if (row.status === 'failed' && (row.retry_count >= 3 || Number(row.size_bytes) === 0)) group.failed++;
+      else if (row.status === 'uploading') group.uploading++;
+      else group.pending++;
+      grouped.set(key, group);
+    }
+    return [...grouped.values()];
+  }, [rows]);
 
   const requestRetryAllStuck = async () => {
     if (!snapshotMatchesScope || retryingAll) return;
@@ -291,7 +315,7 @@ export default function AdminUploadQueuePanel() {
   };
 
   return (
-    <Card>
+    <Card className="p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-headline text-title text-on-surface">Organization upload queue</h2>
@@ -313,7 +337,7 @@ export default function AdminUploadQueuePanel() {
             onClick={() => setPendingClear('stale')}
             disabled={clearingMode !== null || retryingAll || !snapshotMatchesScope}
             className="min-h-11 px-3 py-1.5 rounded-lg border border-border-subtle bg-surface-container-low text-on-surface text-xs font-semibold hover:bg-surface-container disabled:opacity-50 transition-colors"
-            title="Remove already-uploaded, unavailable, oversized (>250 MB), and >7d offline stale queue rows"
+            title="Remove obsolete telemetry while preserving pending recordings"
           >
             {clearingMode === 'stale' ? 'Clearing stale…' : 'Clear stale'}
           </button>
@@ -341,18 +365,48 @@ export default function AdminUploadQueuePanel() {
         </div>
       </div>
       <p className="text-xs text-secondary mt-3">
-        Stuck uploads automatically retry FIFO (oldest recorded first) every 1–2 minutes while source devices are online; manual retry buttons below trigger an immediate nudge. Queue rows show authenticated browser telemetry only.
+        Each updated device uploads independently, oldest ready first, with at most 3 attempts per recording. Failed recordings keep their files and error details. Manual retry starts a new cycle. Older desktop builds need an update to use this policy.
       </p>
       <ConfirmDialog
         open={pendingClear !== null}
         destructive={pendingClear === 'all'}
         title={pendingClear === 'all' ? 'Clear all queue rows?' : 'Clear stale queue rows?'}
-        message={pendingClear === 'all' ? 'All rows are removed from the organization upload queue. Local recordings still saved on online packing PCs will automatically re-report.' : 'Already-uploaded, unavailable, oversized (>250 MB), and >7d offline stale rows will be removed.'}
+        message={pendingClear === 'all' ? 'All rows are removed from the organization upload queue. Local recordings still saved on online packing PCs will automatically re-report.' : 'Obsolete telemetry is removed, but pending recordings without a confirmed completed upload are kept. Local video files and the saved failure ledger are not deleted.'}
         confirmLabel={pendingClear === 'all' ? 'Clear queue' : 'Clear stale rows'}
         onConfirm={() => { const mode = pendingClear; setPendingClear(null); if (mode) void requestClearQueue(mode); }}
         onCancel={() => setPendingClear(null)}
       />
       {loadError && <div role="alert" className="mt-3 text-sm text-error">{loadError}</div>}
+      {devices.length > 0 && (
+        <div className="mt-4 overflow-x-auto">
+          <h3 className="text-sm font-semibold text-on-surface mb-2">Devices in loaded rows</h3>
+          <table className="w-full min-w-[640px] text-sm">
+            <thead>
+              <tr className="text-left text-secondary border-b border-border-subtle">
+                <th className="py-2 pr-4">Packer / assigned PC</th>
+                <th className="py-2 pr-4">Device status</th>
+                <th className="py-2 pr-4">Waiting / uploading / failed</th>
+                <th className="py-2">Last seen</th>
+              </tr>
+            </thead>
+            <tbody>
+              {devices.map((device) => (
+                <tr key={device.key} className="border-b border-border-subtle last:border-0">
+                  <td className="py-2 pr-4">
+                    <button type="button" className="min-h-11 text-left text-primary hover:underline" onClick={() => { setSearch(device.deviceId); setStuckOnly(false); }}>
+                      {device.name} · {device.station}
+                    </button>
+                    <div className="text-xs text-secondary font-mono">{device.deviceId.slice(0, 8)}</div>
+                  </td>
+                  <td className={`py-2 pr-4 ${device.online ? 'text-primary' : 'text-secondary'}`}>{device.online ? 'Online' : 'Offline'}</td>
+                  <td className="py-2 pr-4 font-mono">{device.pending} / {device.uploading} / {device.failed}</td>
+                  <td className="py-2 text-secondary text-xs">{formatDate(device.seen)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       {loading ? (
         <div className="py-6 text-secondary">Loading organization queue…</div>
       ) : visibleRows.length === 0 ? (
@@ -388,13 +442,13 @@ export default function AdminUploadQueuePanel() {
                     </td>
                     <td className="py-3 pr-4">
                       <span className={`inline-flex rounded-full px-2 py-0.5 text-xs ${row.is_stuck ? 'bg-error/10 text-error' : 'bg-surface-container-low text-secondary'}`}>
-                        {row.is_stuck ? 'Needs attention' : row.status}
+                        {row.status === 'failed' && (row.retry_count >= 3 || Number(row.size_bytes) === 0) ? 'Failed, stopped' : row.is_stuck ? 'Needs attention' : row.status}
                       </span>
                       {row.last_error && <div className="mt-1 max-w-xs text-xs text-error" title={row.last_error}>{row.last_error.slice(0, 180)}</div>}
                       {message && <div className="mt-1 max-w-xs text-xs text-secondary" title={message}>{message.slice(0, 180)}</div>}
                     </td>
                     <td className="py-3 pr-4 font-mono">
-                      <div>{row.retry_count} retries</div>
+                      <div>{row.retry_count} / 3 failed attempts</div>
                       <div className="text-xs text-secondary">{row.progress_percent}%</div>
                     </td>
                     <td className="py-3 pr-4 text-xs text-secondary">
@@ -403,7 +457,9 @@ export default function AdminUploadQueuePanel() {
                       {row.last_attempt_at && <div>attempt {formatDate(row.last_attempt_at)}</div>}
                     </td>
                     <td className="py-3 pr-4">
-                      <span className={row.device_online ? 'text-success' : 'text-secondary'}>{row.device_online ? 'Online' : 'Offline'}</span>
+                      <span className={row.device_online ? 'text-primary' : 'text-secondary'}>{row.device_online ? 'Online' : 'Offline'}</span>
+                      <div className="text-xs text-secondary">{row.assigned_station_code || 'Unassigned PC'}</div>
+                      <div className="text-xs text-secondary font-mono" title={row.device_id}>{row.device_id.slice(0, 8)}</div>
                     </td>
                     <td className="py-3 pr-4 text-right">
                       <button

@@ -195,7 +195,7 @@ export function buildQueueStatusBatchUpsert(
   });
 
   return {
-    text: `INSERT INTO video_upload_queue_status (
+    text: `WITH changed AS (INSERT INTO video_upload_queue_status (
       recording_id, organization_id, operator_user_id, device_id,
       tracking_id, order_id, marketplace, status, retry_count,
       progress_percent, size_bytes, recorded_at, last_attempt_at, last_error,
@@ -255,10 +255,31 @@ export function buildQueueStatusBatchUpsert(
           AND EXCLUDED.upload_attempt_generation = video_upload_queue_status.upload_attempt_generation
           AND EXCLUDED.upload_attempt_token = video_upload_queue_status.upload_attempt_token
           AND EXCLUDED.device_id = video_upload_queue_status.device_id)
+        OR (EXCLUDED.status IN ('pending'::varchar, 'failed'::varchar)
+          AND video_upload_queue_status.upload_attempt_token IS NULL
+          AND EXCLUDED.upload_attempt_generation = video_upload_queue_status.upload_attempt_generation
+          AND EXCLUDED.device_id = video_upload_queue_status.device_id)
         OR (${allowNewAttempt} AND EXCLUDED.upload_attempt_token IS NOT NULL
           AND EXCLUDED.upload_attempt_generation > video_upload_queue_status.upload_attempt_generation)
       )
-    RETURNING recording_id, upload_attempt_generation, upload_attempt_token`,
+    RETURNING *
+    ), logged_failures AS (
+      INSERT INTO video_upload_failures (
+        recording_id, organization_id, operator_user_id, device_id,
+        attempt_generation, failure_count, details
+      )
+      SELECT recording_id, organization_id, operator_user_id, device_id,
+             upload_attempt_generation, retry_count,
+             jsonb_build_object(
+               'trackingId', tracking_id, 'orderId', order_id,
+               'marketplace', marketplace, 'sizeBytes', size_bytes,
+               'recordedAt', recorded_at, 'progress', progress_percent,
+               'error', last_error, 'terminal', retry_count >= 3
+             )
+      FROM changed WHERE status = 'failed'
+      ON CONFLICT DO NOTHING
+    )
+    SELECT recording_id, upload_attempt_generation, upload_attempt_token FROM changed`,
     values,
   };
 }
@@ -317,6 +338,7 @@ export function buildAdminQueueQuery(
          SELECT q.recording_id, q.operator_user_id, q.device_id,
                 COALESCE(NULLIF(u.name, ''), u.email, 'Unknown packer') AS packer_name,
                 u.email AS packer_email, q.tracking_id, q.order_id, q.marketplace,
+                s.code AS assigned_station_code,
                 q.status, q.retry_count, q.progress_percent, q.size_bytes,
                 q.recorded_at, q.created_at, q.created_at::text AS created_at_cursor,
                 q.last_error, q.last_attempt_at, q.last_seen_at,
@@ -330,6 +352,10 @@ export function buildAdminQueueQuery(
                     AND q.retry_command_completed_at >= NOW() - INTERVAL '5 minutes')) AS retry_command_active
          FROM video_upload_queue_status q
          JOIN users u ON u.id = q.operator_user_id
+         LEFT JOIN organization_members om ON om.user_id = q.operator_user_id
+           AND om.organization_id = q.organization_id
+         LEFT JOIN stations s ON s.id = om.default_station_id
+           AND s.organization_id = q.organization_id
          WHERE q.organization_id = $1::uuid
            AND ($3::timestamptz IS NULL OR (q.created_at, q.recording_id) > ($3::timestamptz, $4::uuid))
            AND NOT EXISTS (
@@ -400,6 +426,7 @@ export function buildAutoRetryStuckQuery(
            retry_requested_by = $2::uuid,
            updated_at = NOW()
        WHERE ($1::uuid IS NULL OR organization_id = $1::uuid) AND status <> 'completed'::varchar
+         AND $2::uuid IS NOT NULL
          AND (
            retry_command_id IS NULL
            OR retry_command_status IN ('none', 'unavailable')
@@ -489,7 +516,7 @@ function buildStaleQueuePredicate(staleDaysParam: string, maxBytesParam: string,
         AND va.organization_id = q.organization_id
         AND va.upload_status IN ('completed', 'uploaded')
     )
-    OR EXISTS (
+    OR (q.status <> 'pending' AND (EXISTS (
       SELECT 1 FROM recording_sessions rs
       JOIN video_assets va ON va.recording_session_id = rs.id
       WHERE rs.organization_id = q.organization_id
@@ -504,6 +531,7 @@ function buildStaleQueuePredicate(staleDaysParam: string, maxBytesParam: string,
     OR (q.size_bytes > ${maxBytesParam}::bigint
       AND q.last_seen_at < NOW() - INTERVAL '${offlineOversizedInterval}')
     OR COALESCE(q.last_seen_at, q.updated_at, q.created_at) < NOW() - (${staleDaysParam}::integer * INTERVAL '1 day')
+    ))
   )`;
 }
 
@@ -517,7 +545,13 @@ export function buildPruneStaleUploadQueueQuery(
   return {
     text: `DELETE FROM video_upload_queue_status q
        WHERE ($1::uuid IS NULL OR q.organization_id = $1::uuid)
-         AND ${buildStaleQueuePredicate('$2', '$3', '1 hour')}
+         AND $2::integer >= 1 AND $3::bigint >= 1
+         AND EXISTS (
+           SELECT 1 FROM video_assets va
+           WHERE va.recording_session_id = q.recording_id
+             AND va.organization_id = q.organization_id
+             AND va.upload_status IN ('completed', 'uploaded')
+         )
        RETURNING q.recording_id`,
     values: [organizationId || null, safeDays, safeMaxBytes],
   };
@@ -553,7 +587,13 @@ export function buildUploadQueueCleanupPreviewQuery(
               (COALESCE(q.last_seen_at, q.updated_at, q.created_at) < NOW() - ($2::integer * INTERVAL '1 day')) AS is_age_stale
        FROM video_upload_queue_status q
        WHERE ($1::uuid IS NULL OR q.organization_id = $1::uuid)
-         AND ${buildStaleQueuePredicate('$2', '$3', '1 hour')}
+         AND $2::integer >= 1 AND $3::bigint >= 1
+         AND EXISTS (
+           SELECT 1 FROM video_assets va
+           WHERE va.recording_session_id = q.recording_id
+             AND va.organization_id = q.organization_id
+             AND va.upload_status IN ('completed', 'uploaded')
+         )
        ORDER BY q.created_at ASC, q.recording_id ASC`,
     values: [organizationId || null, safeDays, safeMaxBytes],
   };
@@ -600,7 +640,7 @@ export function buildAdminClearQueueQuery(
        WHERE q.organization_id = $1::uuid
          AND (
            ${buildStaleQueuePredicate('$2', '$3', '15 minutes')}
-           OR q.retry_command_status = 'unavailable'
+           OR (q.status <> 'pending' AND q.retry_command_status = 'unavailable')
          )
        RETURNING q.recording_id`,
     values: [organizationId, safeDays, safeMaxBytes],

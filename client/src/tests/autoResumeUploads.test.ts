@@ -16,7 +16,7 @@ function createMockCursor(records: any[]) {
   let index = 0;
   const cursor: any = {
     get value() {
-      return records[index];
+      return { blob: new Blob(['video']), ...records[index] };
     },
     update: vi.fn(async (newVal: any) => {
       records[index] = { ...newVal };
@@ -50,7 +50,7 @@ describe('autoResumeFailedRecordings', () => {
     state.updates = [];
   });
 
-  it('resumes failed recordings for matching user and organization with force', async () => {
+  it('does not let automatic force wake-ups reset exhausted attempts', async () => {
     state.records = [
       {
         id: 'rec-1',
@@ -67,12 +67,10 @@ describe('autoResumeFailedRecordings', () => {
 
     const resumedCount = await autoResumeFailedRecordings('packer@test.com', 'org-1', { force: true });
 
-    expect(resumedCount).toBe(1);
-    expect(state.records[0].status).toBe('pending');
-    expect(state.records[0].retryCount).toBe(0);
-    expect(state.records[0].uploadProgress).toBe(0);
-    expect(state.records[0].nextRetryAt).toBeUndefined();
-    expect(state.records[0].error).toBeUndefined();
+    expect(resumedCount).toBe(0);
+    expect(state.records[0].status).toBe('failed');
+    expect(state.records[0].retryCount).toBe(8);
+    expect(state.records[0].error).toBe('Network connection failed');
   });
 
   it('respects backoff and skips failed recordings whose nextRetryAt is in the future unless forced', async () => {
@@ -114,7 +112,7 @@ describe('autoResumeFailedRecordings', () => {
     expect(state.records[0].nextRetryAt).toBeUndefined();
   });
 
-  it('resumes stuck uploading recordings whose lease expired', async () => {
+  it('counts an interrupted upload and schedules backoff when its lease expired', async () => {
     state.records = [
       {
         id: 'rec-stuck',
@@ -130,7 +128,9 @@ describe('autoResumeFailedRecordings', () => {
     const resumedCount = await autoResumeFailedRecordings('packer@test.com', 'org-1');
 
     expect(resumedCount).toBe(1);
-    expect(state.records[0].status).toBe('pending');
+    expect(state.records[0].status).toBe('failed');
+    expect(state.records[0].retryCount).toBe(1);
+    expect(state.records[0].nextRetryAt).toBeGreaterThan(Date.now());
     expect(state.records[0].uploadLeaseUntil).toBeUndefined();
   });
 
@@ -171,7 +171,7 @@ describe('autoResumeFailedRecordings', () => {
     expect(state.records[0].status).toBe('failed');
   });
 
-  it('adopts unscoped user-owned recordings and sets organizationId', async () => {
+  it('does not silently assign a legacy recording to the current organization', async () => {
     state.records = [
       {
         id: 'rec-unscoped',
@@ -179,15 +179,15 @@ describe('autoResumeFailedRecordings', () => {
         packerId: 'packer@test.com',
         organizationId: undefined,
         status: 'failed',
-        retryCount: 5,
+        retryCount: 1,
       },
     ];
 
     const resumedCount = await autoResumeFailedRecordings('packer@test.com', 'org-1');
 
-    expect(resumedCount).toBe(1);
-    expect(state.records[0].status).toBe('pending');
-    expect(state.records[0].organizationId).toBe('org-1');
+    expect(resumedCount).toBe(0);
+    expect(state.records[0].status).toBe('failed');
+    expect(state.records[0].organizationId).toBeUndefined();
   });
 
   it('does not touch active uploading recordings within a valid lease', async () => {
@@ -227,7 +227,8 @@ describe('autoResumeFailedRecordings', () => {
     });
 
     expect(resumedCount).toBe(1);
-    expect(state.records[0].status).toBe('pending');
+    expect(state.records[0].status).toBe('failed');
+    expect(state.records[0].retryCount).toBe(1);
     expect(state.records[0].uploadLeaseUntil).toBeUndefined();
   });
 
@@ -239,7 +240,7 @@ describe('autoResumeFailedRecordings', () => {
         packerId: undefined,
         organizationId: undefined,
         status: 'failed',
-        retryCount: 3,
+        retryCount: 1,
       },
       {
         id: 'rec-scoped-anyuser',
@@ -247,7 +248,7 @@ describe('autoResumeFailedRecordings', () => {
         packerId: 'other@test.com',
         organizationId: 'org-1',
         status: 'failed',
-        retryCount: 3,
+        retryCount: 1,
       },
     ];
 
@@ -259,7 +260,7 @@ describe('autoResumeFailedRecordings', () => {
     expect(state.records[1].status).toBe('pending');
   });
 
-  it('clears backoff timers on failed rows when clearBackoff is true while preserving retryCount', async () => {
+  it('does not clear automatic backoff even when a legacy caller requests it', async () => {
     state.records = [
       {
         id: 'rec-waiting',
@@ -267,16 +268,26 @@ describe('autoResumeFailedRecordings', () => {
         packerId: 'packer@test.com',
         organizationId: 'org-1',
         status: 'failed',
-        retryCount: 4,
+        retryCount: 2,
         nextRetryAt: Date.now() + 90_000,
         error: 'Temporary outage',
       },
     ];
 
     const resumedCount = await autoResumeFailedRecordings('packer@test.com', 'org-1', { clearBackoff: true });
-    expect(resumedCount).toBe(1);
-    expect(state.records[0].status).toBe('pending');
-    expect(state.records[0].nextRetryAt).toBeUndefined();
-    expect(state.records[0].retryCount).toBe(4);
+    expect(resumedCount).toBe(0);
+    expect(state.records[0].status).toBe('failed');
+    expect(state.records[0].nextRetryAt).toBeGreaterThan(Date.now());
+    expect(state.records[0].retryCount).toBe(2);
+  });
+
+  it('never revives missing bytes on repeated wake-ups', async () => {
+    state.records = [{
+      id: 'missing', status: 'failed', retryCount: 0,
+      packerId: 'packer@test.com', organizationId: 'org-1', blob: undefined,
+      error: 'Local video file is missing or empty',
+    }];
+    for (let i = 0; i < 5; i++) expect(await autoResumeFailedRecordings('packer@test.com', 'org-1')).toBe(0);
+    expect(state.records[0].error).toContain('missing');
   });
 });

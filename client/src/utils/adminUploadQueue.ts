@@ -6,6 +6,8 @@ export interface AdminQueueSearchRow {
   marketplace?: string | null;
   status?: string | null;
   is_stuck?: boolean;
+  device_id?: string | null;
+  assigned_station_code?: string | null;
 }
 
 export function mergeAdminQueuePage<T extends { recording_id: string }>(existing: T[], incoming: T[]): T[] {
@@ -46,7 +48,7 @@ export function filterAdminUploadQueue<T extends AdminQueueSearchRow>(
   return rows.filter((row) => {
     if (stuckOnly && !row.is_stuck) return false;
     if (!needle) return true;
-    return [row.packer_name, row.packer_email, row.tracking_id, row.order_id, row.marketplace, row.status]
+    return [row.packer_name, row.packer_email, row.tracking_id, row.order_id, row.marketplace, row.status, row.device_id, row.assigned_station_code]
       .some((value) => typeof value === 'string' && value.toLocaleLowerCase().includes(needle));
   });
 }

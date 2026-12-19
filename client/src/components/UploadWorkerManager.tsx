@@ -10,8 +10,8 @@ import { filterOwnedUploadRecords } from '../utils/uploadOwnership';
 // App-wide owner of the Firebase upload worker: signed-in, permission-checked
 // users resume eligible local uploads in FIFO order and keep retrying.
 export default function UploadWorkerManager() {
-  const { currentUser, organizationId, permissionStatus } = useAuth();
-  const canResumeUploads = permissionStatus === 'ready' || permissionStatus === 'stale';
+  const { currentUser, uploadOrganizationId: organizationId } = useAuth();
+  const canResumeUploads = Boolean(organizationId);
   const workerRef = useRef<Worker | null>(null);
   const orgIdRef = useRef(organizationId || '');
   const authRefreshInFlightRef = useRef(false);

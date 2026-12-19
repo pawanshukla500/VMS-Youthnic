@@ -13,6 +13,7 @@ import {
   PermissionStatus,
   readVerifiedProfile,
   resolvePermissionOutcome,
+  resolveUploadOrganization,
   VerifiedProfile,
   writeVerifiedProfile,
 } from '../utils/authState';
@@ -29,6 +30,9 @@ interface AuthContextType {
   role: string | null;
   // Org UUID from /api/me. Used by the upload worker for the Storage path.
   organizationId: string | null;
+  // Upload-only continuity for this sign-in. API attempt registration still
+  // verifies current membership; this never grants route/role access.
+  uploadOrganizationId: string | null;
   // See PermissionStatus in utils/authState.ts.
   permissionStatus: PermissionStatus;
   permissionError: string | null;
@@ -50,6 +54,7 @@ const AuthContext = createContext<AuthContextType>({
   station: null,
   role: null,
   organizationId: null,
+  uploadOrganizationId: null,
   permissionStatus: 'checking',
   permissionError: null,
   loading: true,
@@ -121,6 +126,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [station, setStation] = useState<AssignedStation | null>(null);
   const [role, setRole] = useState<string | null>(null);
   const [organizationId, setOrganizationId] = useState<string | null>(null);
+  const [uploadOrganizationId, setUploadOrganizationId] = useState<string | null>(null);
   const [permissionStatus, setPermissionStatus] = useState<PermissionStatus>('checking');
   const [permissionError, setPermissionError] = useState<string | null>(null);
   const [recordingSecondsPerItem, setRecordingSecondsPerItem] = useState(DEFAULT_SECONDS_PER_ITEM);
@@ -164,6 +170,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       const lookup = await lookupMe(user);
       if (generation !== generationRef.current || uidRef.current !== user.uid) return;
+      setUploadOrganizationId((previous) => resolveUploadOrganization(previous, lookup.result));
       const outcome = resolvePermissionOutcome({
         uid: user.uid,
         result: lookup.result,
@@ -218,6 +225,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const previousUid = uidRef.current;
         uidRef.current = user.uid;
         if (previousUid !== user.uid) {
+          setUploadOrganizationId(null);
           // A different account: nothing of the previous one may show while
           // this one's role is looked up.
           profileRef.current = null;
@@ -234,6 +242,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setCurrentUser(user);
         await loadPermissions(user);
       } else {
+        setUploadOrganizationId(null);
         uidRef.current = null;
         profileRef.current = null;
         lastStationIdRef.current = null;
@@ -344,6 +353,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         station,
         role,
         organizationId,
+        uploadOrganizationId,
         permissionStatus,
         permissionError,
         loading,

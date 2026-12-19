@@ -59,12 +59,16 @@ Open **Upload Queue** to check each local recording:
 | Pending | Saved locally and waiting for its turn. |
 | Uploading | Sending the video to Firebase Storage; progress is shown. |
 | Retrying | A temporary problem occurred; the next attempt is scheduled automatically. |
-| Failed | The latest attempt failed. Automatic retries continue; use **Retry** for an immediate manual attempt. |
+| Failed | Three attempts failed, or the local file is missing. Automatic attempts stop for this recording; its saved details and available video bytes are kept. Use **Reset & retry** after fixing the cause. |
 | Uploaded | Firebase upload and server metadata save both completed. The local video bytes can then be removed; a small status record remains in the recent queue history. |
 
-Uploads are processed oldest first, one at a time. The queue and recording chunks survive app navigation and normal restarts. Temporary network or Firebase failures use increasing retry delays with a maximum wait of about six minutes. Reopening the app, restoring internet, or returning to the page resumes eligible work without resetting every retry timer. Keep the original device available until the row says **Uploaded**.
+Uploads run oldest-ready first, one at a time per device. A recording gets **at most three automatic attempts per cycle**, including interrupted uploads recovered after a restart. A waiting or failed recording never blocks newer ready recordings. Each PC runs independently. The queue and recording chunks survive navigation and normal restarts; reopening the app or restoring internet does not reset the attempt count or retry timer.
 
-If the oldest queue entry reports that its local video bytes are missing, PVMS pauses later uploads to preserve order. Do not clear or reinstall the app. Keep the device available and ask an administrator to help recover the recording. On desktop, the disk mirror may restore a video missing from browser storage. On web, keep the browser profile and site data intact.
+Use **Uploaded** to see completed recordings and **Failed uploads** to review stopped uploads, error reasons, failed-attempt history, and the recorded PC. Manual retry starts a new three-attempt cycle without deleting the video or earlier failure history. Keep the original device available until the row says **Uploaded**.
+
+If a recording reports missing local video bytes, other uploads continue. Do not clear or reinstall the app. Keep the device available and ask an administrator to help recover the recording. On desktop, the disk mirror may restore a video missing from browser storage. On web, keep the browser profile and site data intact.
+
+Administrators can monitor packers and devices in the organization queue, including last-seen time, online/offline state, assigned PC, progress, failed-attempt count, and error details. Offline devices resume local work when they reconnect; the server cannot upload files from a powered-off PC. Pending uploads are preserved by stale cleanup, and a separate server ledger retains reported failures even after a later successful retry. Update older desktop installations to receive this retry policy.
 
 The desktop app keeps a separate disk-mirror folder for each signed-in PVMS account, so its recovery flow does not mix account queues. This is not an operating-system security boundary: anyone using the same Windows login may be able to access that Windows user's app data. Use separate Windows accounts for stronger local isolation, and sign out of PVMS before another person uses the app. Old recordings stay on the original device until both cloud upload and server metadata persistence are confirmed.
 

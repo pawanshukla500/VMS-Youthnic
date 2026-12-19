@@ -58,6 +58,31 @@ async function run() {
     `newestSeen=${summary.newest_seen_at ? new Date(summary.newest_seen_at).toISOString() : '-'}`,
   );
 
+  // Aggregate diagnostics only: never print packer email, tracking ids, tokens,
+  // or raw error bodies in workflow logs. Assignment is not device ownership.
+  const devices = await pool.query(
+    `SELECT COALESCE(s.code, 'Unassigned') AS assigned_pc, q.device_id,
+            COUNT(*)::int AS total,
+            COUNT(*) FILTER (WHERE q.status = 'pending')::int AS pending,
+            COUNT(*) FILTER (WHERE q.status = 'uploading')::int AS uploading,
+            COUNT(*) FILTER (WHERE q.status = 'failed')::int AS failed,
+            COUNT(*) FILTER (WHERE q.status = 'failed' AND q.retry_count >= 3)::int AS exhausted,
+            MAX(q.last_seen_at) AS last_seen_at,
+            MAX(q.last_seen_at) >= NOW() - INTERVAL '2 minutes' AS online
+     FROM video_upload_queue_status q
+     LEFT JOIN organization_members om
+       ON om.user_id = q.operator_user_id AND om.organization_id = q.organization_id
+     LEFT JOIN stations s ON s.id = om.default_station_id AND s.organization_id = q.organization_id
+     WHERE ($1::uuid IS NULL OR q.organization_id = $1::uuid)
+     GROUP BY s.code, q.device_id ORDER BY s.code, q.device_id`,
+    [organizationId],
+  );
+  for (const device of devices.rows) {
+    console.log(`Device summary: assignedPC=${device.assigned_pc}, device=${String(device.device_id).slice(0, 8)}, ` +
+      `online=${device.online}, total=${device.total}, pending=${device.pending}, uploading=${device.uploading}, ` +
+      `failed=${device.failed}, exhausted=${device.exhausted}, lastSeen=${new Date(device.last_seen_at).toISOString()}`);
+  }
+
   if (mode === 'all') {
     if (dryRun) {
       console.log(`Dry run: would clear all ${summary.total} queue telemetry row(s).`);
@@ -79,22 +104,7 @@ async function run() {
     console.log(
       `Matched stale rows: ${rows.length} (completed=${completedMatches}, >250MB=${oversizedCount}, age>${staleDays}d=${ageStaleCount})`,
     );
-    for (const row of rows.slice(0, 25)) {
-      console.log(
-        `  - ${row.recording_id} | tracking=${row.tracking_id} | status=${row.status} | ` +
-        `progress=${row.progress_percent}% | sizeMB=${(Number(row.size_bytes) / (1024 * 1024)).toFixed(1)} | ` +
-        `recorded=${new Date(row.recorded_at).toISOString()} | seen=${new Date(row.last_seen_at).toISOString()} | ` +
-        `reasons=${[
-          row.matches_completed_recording ? 'completed_rec' : null,
-          row.matches_completed_tracking ? 'completed_trk' : null,
-          row.is_oversized_stale ? 'oversized' : null,
-          row.is_age_stale ? 'age_stale' : null,
-        ].filter(Boolean).join(',') || 'unavailable'}`,
-      );
-    }
-    if (rows.length > 25) {
-      console.log(`  ... and ${rows.length - 25} more row(s).`);
-    }
+    console.log('Only telemetry for the exact recording with a confirmed completed upload is auto-pruned; pending and failed recordings are preserved.');
 
     if (!dryRun && rows.length > 0) {
       const pruneQuery = buildPruneStaleUploadQueueQuery(organizationId, staleDays);

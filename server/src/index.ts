@@ -4,6 +4,8 @@ import multipart from '@fastify/multipart';
 import helmet from '@fastify/helmet';
 import rateLimit from '@fastify/rate-limit';
 import { Pool, type PoolClient } from 'pg';
+import { UPLOAD_FAILURE_SCHEMA } from './uploadFailureSchema';
+import { verifiedRequestRateKey } from './requestRateLimit';
 import fs from 'fs';
 import path from 'path';
 import ExcelJS from 'exceljs';
@@ -105,7 +107,6 @@ import { formatVideoRow } from './videos';
 import { buildCompletedQueueDelete } from './videoUploadQueue';
 import {
   acknowledgeUploadRetryCommand,
-  autoRetryStuckUploads,
   clearAdminUploadQueue,
   isCompletedUploadReplay,
   listAdminUploadQueue,
@@ -250,7 +251,10 @@ server.register(helmet, {
 
 server.register(rateLimit, {
   max: 300,
-  timeWindow: '1 minute'
+  timeWindow: '1 minute',
+  // Verified members have independent budgets even behind one warehouse NAT.
+  // Anonymous/public routes keep an IP budget. Never key by a raw auth header.
+  keyGenerator: verifiedRequestRateKey,
 });
 
 server.register(multipart, { limits: { fileSize: 500 * 1024 * 1024 } }); // 500MB limit
@@ -442,10 +446,13 @@ function scheduleStuckUploadsAutoRetry(): void {
       if (pruned > 0) {
         console.log(`[video-upload-queue] Auto-pruned ${pruned} stale or completed queue row(s)`);
       }
-      const retried = await autoRetryStuckUploads(pool);
-      if (retried > 0) {
-        console.log(`[video-upload-queue] Automatically retried ${retried} stuck video upload(s)`);
-      }
+      // Clients own bounded retry/restart recovery. A server retry command is
+      // an explicit operator reset, never a periodic automatic reset.
+      await pool.query(`UPDATE video_upload_queue_status
+        SET retry_command_status = 'none', retry_command_id = NULL,
+            retry_command_error = NULL, updated_at = NOW()
+        WHERE retry_requested_by IS NULL
+          AND retry_command_status IN ('requested', 'delivered')`);
     } catch (err) {
       console.error('[video-upload-queue] Failed to auto-retry stuck uploads:', err);
     }
@@ -2202,6 +2209,7 @@ async function ensureRuntimeTables() {
   await pool.query(`ALTER TABLE video_upload_queue_status ADD COLUMN IF NOT EXISTS upload_attempt_token UUID`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_video_upload_queue_status_admin_cursor ON video_upload_queue_status (organization_id, created_at, recording_id)`);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_video_upload_queue_status_device ON video_upload_queue_status (organization_id, operator_user_id, device_id, retry_command_status, retry_requested_at)`);
+  await pool.query(UPLOAD_FAILURE_SCHEMA);
 
   // OMSGuru cache: SKU photos + recent order lines for the packing page.
   // Synced by the cron job; packing reads locally (never per-scan API).

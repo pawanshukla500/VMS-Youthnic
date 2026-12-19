@@ -9,7 +9,7 @@ on:
         required: true
         default: true
       clear_mode:
-        description: "Cleanup scope: stale (completed/oversized/unseen) or all (reset telemetry)"
+        description: "Cleanup scope: stale (exact completed recordings only, preserves pending/failed) or all (explicit telemetry reset)"
         type: choice
         required: true
         default: stale
@@ -17,7 +17,7 @@ on:
           - stale
           - all
       stale_days:
-        description: "Days unseen before a dead queue telemetry row is pruned (for clear_mode=stale)"
+        description: "Legacy age input (1..365); safe stale cleanup now requires exact confirmed completion, never age alone"
         type: string
         required: false
         default: "7"

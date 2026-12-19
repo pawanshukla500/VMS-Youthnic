@@ -1,9 +1,9 @@
 import { ref, uploadBytesResumable } from 'firebase/storage';
 import { storage, auth } from '../utils/firebase';
-import { getPendingRecordings, claimRecordingForUpload, updateRecordingOrganization, isRecordingUploadLeaseCurrent, releaseRecordingUploadClaim, updateRecordingProgress, updateRecordingStatus, markRecordingCompleted, markRecordingFailed, forceRetryRecording, autoResumeFailedRecordings, VIDEO_BITRATE_BPS, sortOldestFirst } from '../utils/videoQueue';
+import { getPendingRecordings, claimRecordingForUpload, isRecordingUploadLeaseCurrent, releaseRecordingUploadClaim, updateRecordingProgress, updateRecordingStatus, markRecordingCompleted, markRecordingFailed, forceRetryRecording, autoResumeFailedRecordings, saveRecordingUploadAttemptToken, VIDEO_BITRATE_BPS, sortOldestFirst } from '../utils/videoQueue';
 import { isUsableVideoBlob, selectNextFifoRecord, MAX_RETRY_DELAY_MS } from '../utils/uploadRetryPolicy';
 import { createUploadAttemptToken } from '../utils/uploadDevice';
-import { advanceUploadIdentity, filterOwnedUploadRecords, filterUnscopedUserUploadRecords, isUploadAttemptCurrent, normalizeUploadWorkerIdentityPatch } from '../utils/uploadOwnership';
+import { advanceUploadIdentity, filterOwnedUploadRecords, isUploadAttemptCurrent, normalizeUploadWorkerIdentityPatch } from '../utils/uploadOwnership';
 import { waitForUploadTask } from '../utils/uploadStallGuard';
 import { fetchWithTimeout } from '../utils/uploadTimeout';
 import { getApiBaseUrl, normalizeApiBaseUrl } from '../utils/apiBase';
@@ -41,8 +41,8 @@ function scheduleRetryWake(delayMs: number) {
     if (navigator.onLine) processQueue();
   }, clampedMs);
 }
-// Strict FIFO (1 upload at a time, oldest first) prevents head-of-line
-// starvation and upload-bandwidth contention on slow warehouse links.
+// One upload per device avoids bandwidth contention. Selection is oldest
+// eligible first, not a blocking FIFO across failed/backing-off recordings.
 export const FIFO_CONCURRENCY_LIMIT = 1;
 const CONCURRENCY_LIMIT = FIFO_CONCURRENCY_LIMIT;
 const QUEUE_SYNC_INTERVAL_MS = 15_000;
@@ -283,7 +283,10 @@ async function syncQueueTelemetry() {
         body: JSON.stringify({
           deviceId: syncConfig.deviceId,
           recordings: batch.map((record) => {
-            const attemptFence = activeUploadAttemptFences.get(record.id);
+            const attemptFence = activeUploadAttemptFences.get(record.id)
+              || (record.uploadAttemptToken && record.uploadLeaseGeneration
+                ? { generation: record.uploadLeaseGeneration, token: record.uploadAttemptToken }
+                : undefined);
             return {
               id: record.id,
               trackingId: record.trackingId,
@@ -419,22 +422,8 @@ async function drainQueue(heldExclusiveWebLock = false) {
         break;
       }
 
-      // Auto-adopt any unscoped recordings for this user only if provably belonging to this tenant
-      try {
-        const rawPending = await getPendingRecordings();
-        const unscoped = filterUnscopedUserUploadRecords(rawPending, { email: config.userEmail });
-        for (const rec of unscoped) {
-          const mapping = await resolveOrderMapping(rec.trackingId);
-          if (mapping.orderId || mapping.marketplace) {
-            rec.organizationId = config.orgId;
-            rec.orderId = mapping.orderId;
-            rec.marketplace = mapping.marketplace;
-            await updateRecordingOrganization(rec.id, config.orgId);
-          }
-        }
-      } catch {
-        // Continue even if adoption probe fails
-      }
+      // An AWB match is not proof of tenant ownership. Unscoped legacy rows
+      // stay local for operator review instead of being assigned during retry.
 
       // Automatically promote any failed rows whose backoff elapsed (and recover crashed
       // uploading leases when this worker holds the exclusive tab Web Lock).
@@ -459,7 +448,7 @@ async function drainQueue(heldExclusiveWebLock = false) {
         }
       }
 
-      // Oldest first (strict FIFO): guarantees packed / stuck shipments drain oldest-first.
+      // Oldest eligible first; failed/backing-off rows cannot block healthy work.
       const byAge = sortOldestFirst(pending);
       const selection = selectNextFifoRecord(byAge, now);
 
@@ -520,7 +509,7 @@ async function drainQueue(heldExclusiveWebLock = false) {
           const marketplacePath = safePathSegment(marketplace, UNASSIGNED_MARKETPLACE_PATH);
           const orderPath = safePathSegment(orderId || trackingId);
           const recordingDate = new Date(record.timestamp);
-          const storagePath = `packing-videos/${orgPath}/${recordingDate.getFullYear()}/${recordingDate.getMonth() + 1}/${recordingDate.getDate()}/${orderPath}/${record.id}.${ext}`;
+          const storagePath = record.uploadStoragePath || `packing-videos/${orgPath}/${recordingDate.getFullYear()}/${recordingDate.getMonth() + 1}/${recordingDate.getDate()}/${orderPath}/${record.id}.${ext}`;
           const storageRef = ref(storage, storagePath);
           if (!isUploadIdentityCurrent(jobGeneration, jobConfig, record)) {
             await releaseRecordingUploadClaim(record.id, leaseGeneration);
@@ -529,6 +518,7 @@ async function drainQueue(heldExclusiveWebLock = false) {
           if (!await isRecordingUploadLeaseCurrent(record.id, leaseGeneration)) return;
 
           attemptToken = createUploadAttemptToken();
+          if (!await saveRecordingUploadAttemptToken(record.id, leaseGeneration, attemptToken, { storagePath, orderId, marketplace })) return;
           const attemptRegistration = await fetchQueueApi(`${jobConfig.apiUrl}/api/video-upload-queue/attempt`, {
             method: 'POST',
             headers: {
@@ -718,6 +708,7 @@ async function drainQueue(heldExclusiveWebLock = false) {
           }
           
           if (!await markRecordingFailed(record.id, finalErrorMessage, attemptGeneration)) return;
+          void syncQueueTelemetry();
           postMessage({ type: 'UPLOAD_ERROR', payload: { id: record.id, error: finalErrorMessage } });
         } finally {
           activeUploadTasks.delete(record.id);

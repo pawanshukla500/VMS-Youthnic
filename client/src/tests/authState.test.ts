@@ -6,6 +6,7 @@ import {
   decideProtectedRoute,
   readVerifiedProfile,
   resolvePermissionOutcome,
+  resolveUploadOrganization,
   writeVerifiedProfile,
   type VerifiedProfile,
 } from '../utils/authState';
@@ -28,6 +29,15 @@ const profile: VerifiedProfile = {
 };
 
 describe('permission resolution and route isolation', () => {
+  it('keeps only already-verified upload scope through transient errors, never through denial', () => {
+    const unavailable = { kind: 'unavailable' as const, reason: 'HTTP 429' };
+    expect(resolveUploadOrganization(null, unavailable)).toBeNull();
+    expect(resolveUploadOrganization('org-1', unavailable)).toBe('org-1');
+    expect(resolveUploadOrganization('org-1', { kind: 'denied', status: 403 })).toBeNull();
+    expect(resolveUploadOrganization('org-1', { kind: 'ok', role: null, organizationId: 'org-2', station: null })).toBeNull();
+    // Upload continuity must not unlock an expired UI permission profile.
+    expect(decideProtectedRoute({ hasUser: true, status: 'error', role: null, pathname: '/packing' }).kind).toBe('access-error');
+  });
   it('never renders a role route while the server role is still being checked', () => {
     expect(decideProtectedRoute({ hasUser: true, status: 'checking', role: 'PACKER', pathname: '/packing' }))
       .toEqual({ kind: 'loading' });
