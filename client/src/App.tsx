@@ -4,6 +4,7 @@ import { Toaster } from 'react-hot-toast';
 import { ErrorBoundary } from 'react-error-boundary';
 import Sidebar from './components/sidebar/Sidebar';
 import UploadWorkerManager from './components/UploadWorkerManager';
+import AppUpdateWatcher from './components/AppUpdateWatcher';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import AccessCheckScreen, { AuthLoadingScreen } from './components/AccessCheckScreen';
 import { decideProtectedRoute } from './utils/authState';
@@ -68,6 +69,7 @@ export default function App() {
     <ErrorBoundary FallbackComponent={ErrorFallback}>
       <AuthProvider>
         <UploadWorkerManager />
+        <AppUpdateWatcher />
         <Router>
           <Toaster position="top-right" toastOptions={{ className: 'font-body-sm' }} />
           <Suspense fallback={<div className="flex-1 min-h-screen flex items-center justify-center bg-surface-bg"><span className="material-symbols-outlined animate-spin text-4xl text-primary">progress_activity</span></div>}>
