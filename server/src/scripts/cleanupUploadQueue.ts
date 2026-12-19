@@ -1,5 +1,9 @@
 import { Pool } from 'pg';
 import dotenv from 'dotenv';
+import { cert, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { getSecurityRules } from 'firebase-admin/security-rules';
+import { getStorage } from 'firebase-admin/storage';
 import { buildPostgresPoolConfig } from '../db/poolConfig';
 import {
   buildPruneStaleUploadQueueQuery,
@@ -8,6 +12,77 @@ import {
 } from '../videoUploadQueue';
 
 dotenv.config();
+
+// Read-only: explains Firebase Storage "permission" failures without printing
+// identities. Compares each failing upload with the deployed rules' inputs.
+async function diagnoseStoragePermissionFailures(organizationId: string | null): Promise<void> {
+  const failing = await pool.query(
+    `SELECT q.recording_id, q.organization_id, q.last_error, q.size_bytes,
+            COALESCE(s.code, 'Unassigned') AS pc, u.firebase_uid, u.email
+     FROM video_upload_queue_status q
+     JOIN users u ON u.id = q.operator_user_id
+     LEFT JOIN organization_members om ON om.user_id = q.operator_user_id AND om.organization_id = q.organization_id
+     LEFT JOIN stations s ON s.id = om.default_station_id AND s.organization_id = q.organization_id
+     WHERE q.last_error ILIKE '%permission%'
+       AND ($1::uuid IS NULL OR q.organization_id = $1::uuid)
+     ORDER BY q.updated_at DESC LIMIT 15`,
+    [organizationId],
+  );
+  console.log(`Storage permission failures in queue: ${failing.rowCount ?? 0} (showing up to 15)`);
+  if (!failing.rowCount) return;
+
+  let bucketName = process.env.FIREBASE_STORAGE_BUCKET;
+  if (!getApps().length) {
+    const json = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    if (json) {
+      const account = JSON.parse(json);
+      bucketName = bucketName || `${account.project_id}.firebasestorage.app`;
+      initializeApp({ credential: cert(account), storageBucket: bucketName });
+    } else {
+      initializeApp(bucketName ? { storageBucket: bucketName } : undefined);
+    }
+  }
+  if (!bucketName) throw new Error('FIREBASE_STORAGE_BUCKET is not configured');
+  const bucket = getStorage().bucket(bucketName);
+  try {
+    const ruleset = await getSecurityRules().getStorageRuleset(bucketName);
+    const source = ruleset.source.map((file) => file.content).join('\n');
+    console.log(`Deployed storage rules: created=${ruleset.createTime}, ` +
+      `bindsUploader=${source.includes('claimsCaller')}, requiresSessionId=${source.includes('recordingSessionId')}`);
+  } catch (err) {
+    console.log(`Deployed storage rules: unreadable (${err instanceof Error ? err.message : err})`);
+  }
+
+  for (const row of failing.rows) {
+    const match = String(row.last_error).match(/'(packing-videos\/[^']+)'/);
+    const objectPath = match?.[1];
+    let claim = 'unknown';
+    try {
+      const user = await getAuth().getUser(row.firebase_uid);
+      const orgId = user.customClaims?.orgId;
+      claim = orgId === row.organization_id ? 'match' : orgId ? 'other-org' : 'missing';
+    } catch {
+      claim = 'lookup-failed';
+    }
+    let object = 'path-not-in-error';
+    if (objectPath) {
+      const pathOrg = objectPath.split('/')[1];
+      const [exists] = await bucket.file(objectPath).exists();
+      if (!exists) {
+        object = `absent, pathOrgMatches=${pathOrg === row.organization_id}`;
+      } else {
+        const [meta] = await bucket.file(objectPath).getMetadata();
+        const custom = (meta.metadata || {}) as Record<string, unknown>;
+        object = `exists size=${meta.size} type=${meta.contentType} pathOrgMatches=${pathOrg === row.organization_id} ` +
+          `uploaderUidSet=${Boolean(custom.uploaderUid)} uploaderIsOwner=${custom.uploaderUid === row.firebase_uid} ` +
+          `operatorIsOwner=${String(custom.operatorUid || '').toLowerCase() === String(row.email || '').toLowerCase()} ` +
+          `sessionIdMatches=${custom.recordingSessionId === row.recording_id}`;
+      }
+    }
+    console.log(`  permission failure: pc=${row.pc}, rec=${String(row.recording_id).slice(0, 8)}, queuedBytes=${row.size_bytes}, ` +
+      `orgClaim=${claim}, object=${object}`);
+  }
+}
 
 const pool = new Pool(buildPostgresPoolConfig());
 
@@ -142,6 +217,7 @@ async function run() {
     console.log(`Recording limit (24h): pc=${row.pc}, secondsPerItem=${row.per_item}, videos=${row.videos}, withQty=${row.with_qty}, ` +
       `qty1=${row.qty1}, qty2=${row.qty2}, qty3=${row.qty3}, qtyMore=${row.qty_more}, overLimit=${row.over_limit}, maxSeconds=${row.max_seconds}`);
   }
+  await diagnoseStoragePermissionFailures(organizationId);
   } catch (err) {
     console.warn('Upload/recording diagnostics skipped:', err instanceof Error ? err.message : err);
   }
