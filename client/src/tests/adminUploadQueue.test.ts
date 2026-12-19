@@ -48,4 +48,13 @@ describe('admin upload queue filtering', () => {
   it('limits the attention view to stuck rows', () => {
     expect(filterAdminUploadQueue(rows, '', true)).toEqual([rows[0]]);
   });
+
+  it('finds an assigned PC or a specific device independently of the packer name', () => {
+    const devices = [
+      { ...rows[0], device_id: 'device-seven', assigned_station_code: 'PC-7' },
+      { ...rows[1], device_id: 'device-eight', assigned_station_code: 'PC-8' },
+    ];
+    expect(filterAdminUploadQueue(devices, 'pc-7', false)).toEqual([devices[0]]);
+    expect(filterAdminUploadQueue(devices, 'device-eight', false)).toEqual([devices[1]]);
+  });
 });

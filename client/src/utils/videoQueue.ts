@@ -1,6 +1,6 @@
 import { openDB, DBSchema, IDBPDatabase } from 'idb';
 import type { RecordingStats } from './watermarkOverlay';
-import { isUsableVideoBlob, ownsUploadLease, planAdminRetryCommand, planUploadClaim, planUploadFailure, UPLOAD_LEASE_MS } from './uploadRetryPolicy';
+import { isUsableVideoBlob, MAX_UPLOAD_ATTEMPTS, ownsUploadLease, planAdminRetryCommand, planUploadClaim, planUploadFailure, shouldAutoRetry, UPLOAD_LEASE_MS } from './uploadRetryPolicy';
 
 // Recording quality floor: 720p minimum, 1080p target. Bitrate is set for
 // legible 1080p packing footage (labels/barcodes must stay readable).
@@ -52,11 +52,15 @@ export interface VMSDB extends DBSchema {
       nextRetryAt?: number;
       uploadLeaseUntil?: number;
       uploadLeaseGeneration?: number;
+      uploadAttemptToken?: string;
+      uploadStoragePath?: string;
       lastAppliedRetryCommandId?: string;
       uploadProgress: number;
       sizeBytes?: number;
       completedAt?: number;
       error?: string;
+      failedAt?: number;
+      failureHistory?: { at: number; attempt: number; error: string }[];
     };
     indexes: { 'by-status': string };
   };
@@ -272,6 +276,7 @@ export async function addRecording(recording: { id: string, trackingId: string, 
     blob: recording.blob,
     ...(existing.error === 'Local video file is missing or empty' ? {
       status: 'pending' as const,
+      retryCount: 0,
       uploadProgress: 0,
       nextRetryAt: undefined,
       uploadLeaseUntil: undefined,
@@ -302,6 +307,7 @@ export async function restoreRecordingBlob(id: string, blob: Blob): Promise<bool
   record.blob = blob;
   if (record.error === 'Local video file is missing or empty') {
     record.status = 'pending';
+    record.retryCount = 0;
     record.uploadProgress = 0;
     record.nextRetryAt = undefined;
     record.uploadLeaseUntil = undefined;
@@ -350,6 +356,32 @@ export async function isRecordingUploadLeaseCurrent(id: string, generation: numb
   const db = await initDB();
   const record = await db.get('recordings', id);
   return Boolean(record && ownsUploadLease(record, generation, now));
+}
+
+/** Persist the fence before registration so failure telemetry survives restarts. */
+export async function saveRecordingUploadAttemptToken(
+  id: string, generation: number, token: string,
+  target?: { storagePath: string; orderId: string | null; marketplace: string | null },
+): Promise<boolean> {
+  const db = await initDB();
+  const tx = db.transaction('recordings', 'readwrite');
+  const store = tx.objectStore('recordings');
+  const record = await store.get(id);
+  if (!record || !ownsUploadLease(record, generation)) {
+    await tx.done;
+    return false;
+  }
+  record.uploadAttemptToken = token;
+  if (target) {
+    // Pin the object name before sending bytes. A newly resolved order on a
+    // later retry must not leave a second Storage object for this recording.
+    record.uploadStoragePath ||= target.storagePath;
+    record.orderId ||= target.orderId || undefined;
+    record.marketplace ||= target.marketplace || undefined;
+  }
+  await store.put(record);
+  await tx.done;
+  return true;
 }
 
 /** Release only the lease held by this attempt when auth identity changes. */
@@ -511,25 +543,26 @@ export async function markRecordingCompleted(id: string, generation: number, now
   record.error = undefined;
   await store.put(record);
 
-  // Keep a bounded local upload history for the queue's Uploaded state.
-  const completed = await store.index('by-status').getAll('completed');
+  // Bound history per owner, so a busy packer cannot evict another's history.
+  const completed = (await store.index('by-status').getAll('completed')).filter((row) =>
+    row.organizationId === record.organizationId
+    && (row.packerId || '').trim().toLowerCase() === (record.packerId || '').trim().toLowerCase());
   completed.sort((a, b) => (b.completedAt || b.timestamp) - (a.completedAt || a.timestamp));
   for (const old of completed.slice(COMPLETED_QUEUE_HISTORY_LIMIT)) await store.delete(old.id);
   await tx.done;
   return true;
 }
 
-// Re-queue a failed recording: zero progress, status 'pending', keep
-// retryCount. The worker picks it up on its next tick. PR-07's per-row
-// "Retry" button calls this.
+// Explicit operator retry starts a new bounded cycle; history and bytes stay.
 export async function retryRecording(id: string): Promise<boolean> {
   const db = await initDB();
   const tx = db.transaction('recordings', 'readwrite');
   const store = tx.objectStore('recordings');
   const record = await store.get(id);
   if (!record) return false;
-  if (record.status !== 'failed') return false;
+  if (record.status !== 'failed' || !isUsableVideoBlob(record.blob)) return false;
   record.status = 'pending';
+  record.retryCount = 0;
   record.error = undefined;
   record.uploadProgress = 0;
   record.nextRetryAt = undefined;
@@ -539,10 +572,9 @@ export async function retryRecording(id: string): Promise<boolean> {
   return true;
 }
 
-// Past this retry count the UI flags the row for attention. It does NOT stop
-// automatic retries; failed rows continue indefinitely with capped backoff.
-export const RETRY_ATTENTION_THRESHOLD = 20;
-/** @deprecated Use RETRY_ATTENTION_THRESHOLD; this threshold is not terminal. */
+// Terminal failures leave the active queue without discarding the video.
+export const RETRY_ATTENTION_THRESHOLD = MAX_UPLOAD_ATTEMPTS;
+/** @deprecated Use RETRY_ATTENTION_THRESHOLD. */
 export const DEAD_RETRY_THRESHOLD = RETRY_ATTENTION_THRESHOLD;
 
 export async function retryAllFailed(): Promise<number> {
@@ -553,8 +585,9 @@ export async function retryAllFailed(): Promise<number> {
   let cursor = await store.openCursor();
   while (cursor) {
     const record = cursor.value;
-    if (record.status === 'failed' && record.retryCount < DEAD_RETRY_THRESHOLD) {
+    if (record.status === 'failed' && isUsableVideoBlob(record.blob)) {
       record.status = 'pending';
+      record.retryCount = 0;
       record.error = undefined;
       record.uploadProgress = 0;
       record.nextRetryAt = undefined;
@@ -576,7 +609,7 @@ export async function reviveRecording(id: string): Promise<boolean> {
   const store = tx.objectStore('recordings');
   const record = await store.get(id);
   if (!record) return false;
-  if (record.status !== 'failed') return false;
+  if (record.status !== 'failed' || !isUsableVideoBlob(record.blob)) return false;
   record.status = 'pending';
   record.retryCount = 0;
   record.error = undefined;
@@ -640,7 +673,7 @@ export async function reviveAllDead(): Promise<number> {
 /**
  * Automatically resume any failed or lease-expired recordings belonging to
  * this operator and organization when they sign in or open their station ID.
- * Resets backoff delays so pending uploads immediately start draining to Firebase Storage.
+ * Automatic wake-ups never reset the failure budget or shorten backoff.
  */
 export async function autoResumeFailedRecordings(
   userEmail?: string | null,
@@ -659,7 +692,7 @@ export async function autoResumeFailedRecordings(
   while (cursor) {
     const record = cursor.value;
 
-    if (normalizedOrg && record.organizationId && record.organizationId !== normalizedOrg) {
+    if (!normalizedOrg || !record.organizationId || record.organizationId !== normalizedOrg) {
       cursor = await cursor.continue();
       continue;
     }
@@ -668,40 +701,29 @@ export async function autoResumeFailedRecordings(
       cursor = await cursor.continue();
       continue;
     }
-    if (!options?.anyUser && normalizedEmail && record.packerId && record.packerId.toLowerCase() !== normalizedEmail) {
+    if (!options?.anyUser && (!normalizedEmail || !record.packerId || record.packerId.toLowerCase() !== normalizedEmail)) {
       cursor = await cursor.continue();
       continue;
     }
 
-    const isFailed = record.status === 'failed' && (
-      Boolean(options?.force)
-      || Boolean(options?.clearBackoff)
-      || !record.nextRetryAt
-      || record.nextRetryAt <= now
-    );
+    const isFailed = record.status === 'failed'
+      && isUsableVideoBlob(record.blob)
+      && shouldAutoRetry(record.status, record.retryCount, record.nextRetryAt, now);
     const isStuckUploading = record.status === 'uploading' && (
       Boolean(options?.recoverOrphanedActiveLeases)
       || !record.uploadLeaseUntil
       || record.uploadLeaseUntil <= now
     );
 
-    if (isFailed || isStuckUploading) {
+    if (isStuckUploading) {
+      Object.assign(record, planUploadFailure(record, 'Previous upload was interrupted', now));
+      await cursor.update(record);
+      count += 1;
+    } else if (isFailed) {
       record.status = 'pending';
-      record.error = undefined;
       record.uploadProgress = 0;
       record.nextRetryAt = undefined;
       record.uploadLeaseUntil = undefined;
-      if (options?.force) {
-        record.retryCount = 0;
-      }
-      if (!options?.anyUser) {
-        if (normalizedOrg && !record.organizationId) {
-          record.organizationId = normalizedOrg;
-        }
-        if (normalizedEmail && !record.packerId) {
-          record.packerId = normalizedEmail;
-        }
-      }
       await cursor.update(record);
       count += 1;
     }

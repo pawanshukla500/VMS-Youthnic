@@ -241,15 +241,16 @@ describe('upload queue persistence and tenant-scoped administration', () => {
   it('builds scoped stale-prune and admin queue clear queries safely', () => {
     const prune = buildPruneStaleUploadQueueQuery('org-id', 14);
     expect(prune.text).toContain('DELETE FROM video_upload_queue_status q');
-    expect(prune.text).toContain('UPPER(rs.tracking_id) = UPPER(q.tracking_id)');
-    expect(prune.text).toContain('COALESCE(rs.started_at, rs.created_at) >= q.recorded_at');
-    expect(prune.text).not.toContain('rs.recorded_at');
-    expect(prune.text).toContain('q.size_bytes > $3::bigint');
+    expect(prune.text).toContain('va.recording_session_id = q.recording_id');
+    expect(prune.text).not.toContain('tracking_id');
+    expect(prune.text).not.toContain('q.size_bytes >');
+    expect(prune.text).not.toContain("INTERVAL '1 day'");
     expect(prune.values).toEqual(['org-id', 14, UPLOAD_QUEUE_OVERSIZED_BYTES]);
 
     const clearStale = buildAdminClearQueueQuery('org-id', 'stale', 7);
     expect(clearStale.text).toContain('WHERE q.organization_id = $1::uuid');
     expect(clearStale.text).toContain("q.retry_command_status = 'unavailable'");
+    expect(clearStale.text).toContain("q.status <> 'pending'");
     expect(clearStale.values).toEqual(['org-id', 7, UPLOAD_QUEUE_OVERSIZED_BYTES]);
 
     const clearAll = buildAdminClearQueueQuery('org-id', 'all');

@@ -6,6 +6,7 @@ const RETRY_JITTER_RATIO = 0.2;
 // The 20% upper jitter on the five-minute base is the longest scheduled wait.
 export const MAX_RETRY_DELAY_MS = 6 * 60_000;
 export const UPLOAD_LEASE_MS = 10 * 60_000;
+export const MAX_UPLOAD_ATTEMPTS = 3;
 
 export interface UploadClaimState {
   status: UploadQueueStatus | 'completed';
@@ -15,6 +16,8 @@ export interface UploadClaimState {
   uploadLeaseUntil?: number;
   uploadLeaseGeneration?: number;
   error?: string;
+  failedAt?: number;
+  failureHistory?: { at: number; attempt: number; error: string }[];
 }
 
 export interface UploadLeaseState {
@@ -55,20 +58,13 @@ export function planUploadClaim(record: UploadClaimState, now = Date.now(), rand
     if (Number.isFinite(record.uploadLeaseUntil) && Number(record.uploadLeaseUntil) > now) {
       return { kind: 'blocked', changes: {} };
     }
-    const retry = getNextRetryState(record.retryCount || 0, now, random);
     return {
       kind: 'retry-scheduled',
-      changes: {
-        status: 'failed',
-        retryCount: retry.retryCount,
-        uploadLeaseUntil: undefined,
-        nextRetryAt: retry.nextRetryAt,
-        error: 'Previous upload was interrupted; retry scheduled',
-      },
+      changes: planUploadFailure(record, 'Previous upload was interrupted', now, random),
     };
   }
 
-  if (record.status === 'failed' && Number.isFinite(record.nextRetryAt) && Number(record.nextRetryAt) > now) {
+  if (!shouldAutoRetry(record.status, record.retryCount, record.nextRetryAt, now, record.uploadLeaseUntil)) {
     return { kind: 'blocked', changes: {} };
   }
 
@@ -84,7 +80,7 @@ export function planUploadClaim(record: UploadClaimState, now = Date.now(), rand
   };
 }
 
-/** Exponential retry delay with bounded jitter. Retries keep running indefinitely. */
+/** Exponential delay with bounded jitter between the permitted attempts. */
 export function getRetryDelayMs(retryCount: number, random = Math.random): number {
   const attemptIndex = Math.max(0, Math.floor(Number(retryCount) || 0) - 1);
   const base = Math.min(INITIAL_RETRY_DELAY_MS * (2 ** Math.min(attemptIndex, 10)), MAX_RETRY_BASE_DELAY_MS);
@@ -104,9 +100,11 @@ export function planUploadFailure(record: UploadClaimState, error: string, now =
   return {
     status: 'failed',
     retryCount: retry.retryCount,
-    nextRetryAt: retry.nextRetryAt,
+    nextRetryAt: retry.retryCount < MAX_UPLOAD_ATTEMPTS ? retry.nextRetryAt : undefined,
     uploadLeaseUntil: undefined,
     error,
+    failedAt: now,
+    failureHistory: [...(record.failureHistory || []), { at: now, attempt: retry.retryCount, error }].slice(-30),
   };
 }
 
@@ -181,7 +179,7 @@ export function planAdminRetryCommand(record: AdminRetryCommandState, commandId:
 /** Whether a local row is eligible for another automatic attempt right now. */
 export function shouldAutoRetry(
   status: UploadQueueStatus,
-  _retryCount: number,
+  retryCount: number,
   nextRetryAt?: number,
   now = Date.now(),
   uploadLeaseUntil?: number,
@@ -191,6 +189,7 @@ export function shouldAutoRetry(
     // Legacy uploading rows have no lease and are recovered transactionally.
     return !Number.isFinite(uploadLeaseUntil) || Number(uploadLeaseUntil) <= now;
   }
+  if (retryCount >= MAX_UPLOAD_ATTEMPTS) return false;
   if (status === 'pending') return true;
   // Legacy failed rows have no persisted deadline and are eligible immediately.
   return !Number.isFinite(nextRetryAt) || Number(nextRetryAt) <= now;
@@ -212,38 +211,37 @@ export type FifoSelection<T extends FifoCandidateRecord> =
   | { kind: 'empty' };
 
 /**
- * Select the next recording to upload on a strict FIFO (oldest-recorded-first) basis.
- * A live upload lease, retry backoff, or missing local blob holds every newer
- * shipment. Missing bytes are never silently bypassed or discarded.
+ * Oldest eligible recording first. Failed/missing rows remain saved for review,
+ * but cannot hold healthy recordings behind a backoff or a terminal failure.
  */
 export function selectNextFifoRecord<T extends FifoCandidateRecord>(
   oldestFirst: T[],
   now = Date.now(),
 ): FifoSelection<T> {
-  const incomplete = oldestFirst.filter((record) => record.status !== 'completed');
+  const incomplete = oldestFirst.filter((record) => record.status !== 'completed'
+    && (record.status === 'uploading' || (record.retryCount || 0) < MAX_UPLOAD_ATTEMPTS)
+    && (!('blob' in record) || isUsableVideoBlob(record.blob)));
   if (incomplete.length === 0) return { kind: 'empty' };
 
-  const head = incomplete[0];
-  if ('blob' in head && !isUsableVideoBlob(head.blob)) {
-    return { kind: 'wait', waitMs: 15_000, head };
-  }
-  if (head.status === 'uploading') {
-    if (Number.isFinite(head.uploadLeaseUntil) && Number(head.uploadLeaseUntil) > now) {
+  let waiting: Extract<FifoSelection<T>, { kind: 'wait' }> | undefined;
+  for (const head of incomplete) {
+    if (head.status === 'uploading' && Number(head.uploadLeaseUntil) > now) {
+      // Another tab owns this device's upload slot. Do not duplicate its work.
       return {
         kind: 'wait',
         waitMs: Math.min(30_000, Math.max(50, Number(head.uploadLeaseUntil) - now)),
         head,
       };
     }
-    return { kind: 'ready', record: head };
-  }
 
-  if (shouldAutoRetry(head.status, head.retryCount || 0, head.nextRetryAt, now, head.uploadLeaseUntil)) {
-    return { kind: 'ready', record: head };
-  }
+    if (shouldAutoRetry(head.status, head.retryCount || 0, head.nextRetryAt, now, head.uploadLeaseUntil)) {
+      return { kind: 'ready', record: head };
+    }
 
-  const waitMs = Number.isFinite(head.nextRetryAt)
-    ? Math.max(50, Number(head.nextRetryAt) - now)
-    : 15_000;
-  return { kind: 'wait', waitMs, head };
+    const waitMs = Number.isFinite(head.nextRetryAt)
+      ? Math.max(50, Number(head.nextRetryAt) - now)
+      : 15_000;
+    if (!waiting || waitMs < waiting.waitMs) waiting = { kind: 'wait', waitMs, head };
+  }
+  return waiting || { kind: 'empty' };
 }

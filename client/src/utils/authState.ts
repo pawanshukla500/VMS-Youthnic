@@ -22,6 +22,15 @@ export type MeLookupResult =
   | { kind: 'denied'; status: number }
   | { kind: 'unavailable'; reason: string };
 
+/** Upload continuity is memory-only and reset by the provider on account change. */
+export function resolveUploadOrganization(previous: string | null, result: MeLookupResult): string | null {
+  if (result.kind === 'denied') return null;
+  if (result.kind === 'unavailable') return previous;
+  return normalizeClientRole(result.role) && typeof result.organizationId === 'string'
+    ? result.organizationId.trim() || null
+    : null;
+}
+
 export interface PermissionOutcome {
   status: PermissionStatus;
   role: AppRole | null;
