@@ -13,6 +13,7 @@ import { filterOwnedUploadRecords, getUploadIdentityScopeKey, isUploadScopeCurre
 import { normalizeScannedId, isDuplicateScan, classifyScan } from '../utils/scanFlow';
 import { resolveOrderContext, OrderContext, isBlockedOrderStatus, shouldAutoRefreshOrder, mergeRefreshedOrder, ORDER_REFRESH_MS, orderPieceCount, isVerifiedScanMatch } from '../utils/orderContext';
 import { effectiveItemCount, maxRecordingSecondsForPieces, remainingRecordingSeconds } from '../utils/recordingDuration';
+import { registerReloadBlocker } from '../utils/appUpdate';
 import { ScanMatchAlert } from '../components/ScanMatchAlert';
 import { isManagerOrAdminRole } from '../utils/roles';
 import { VIDEO_BITRATE_BPS, MIN_RECORDING_HEIGHT, pickRecordingBitrate } from '../utils/videoQueue';
@@ -463,7 +464,11 @@ export default function PackingStation() {
       if (mediaRecorderRef.current || finalizingRef.current > 0) e.preventDefault();
     };
     window.addEventListener('beforeunload', guard);
-    return () => window.removeEventListener('beforeunload', guard);
+    const releaseReloadBlock = registerReloadBlocker(() => Boolean(mediaRecorderRef.current) || finalizingRef.current > 0);
+    return () => {
+      window.removeEventListener('beforeunload', guard);
+      releaseReloadBlock();
+    };
   }, []);
 
   // Health Check, Persistent Storage & Crash Recovery
