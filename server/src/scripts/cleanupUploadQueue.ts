@@ -68,19 +68,82 @@ async function run() {
             COUNT(*) FILTER (WHERE q.status = 'failed')::int AS failed,
             COUNT(*) FILTER (WHERE q.status = 'failed' AND q.retry_count >= 3)::int AS exhausted,
             MAX(q.last_seen_at) AS last_seen_at,
-            MAX(q.last_seen_at) >= NOW() - INTERVAL '2 minutes' AS online
+            MAX(q.last_seen_at) >= NOW() - INTERVAL '2 minutes' AS online,
+            MIN(q.recorded_at) FILTER (WHERE q.status <> 'completed') AS oldest_recorded_at,
+            MAX(q.last_attempt_at) AS last_attempt_at,
+            COALESCE(MAX(q.progress_percent), 0) AS max_progress,
+            (ARRAY_AGG(q.last_error ORDER BY q.updated_at DESC) FILTER (WHERE q.last_error IS NOT NULL))[1] AS latest_error
      FROM video_upload_queue_status q
      LEFT JOIN organization_members om
        ON om.user_id = q.operator_user_id AND om.organization_id = q.organization_id
      LEFT JOIN stations s ON s.id = om.default_station_id AND s.organization_id = q.organization_id
      WHERE ($1::uuid IS NULL OR q.organization_id = $1::uuid)
-     GROUP BY s.code, q.device_id ORDER BY s.code, q.device_id`,
+     GROUP BY q.organization_id, s.code, q.device_id ORDER BY s.code, q.device_id`,
     [organizationId],
   );
+  const iso = (value: unknown) => (value ? new Date(value as string).toISOString() : '-');
   for (const device of devices.rows) {
     console.log(`Device summary: assignedPC=${device.assigned_pc}, device=${String(device.device_id).slice(0, 8)}, ` +
       `online=${device.online}, total=${device.total}, pending=${device.pending}, uploading=${device.uploading}, ` +
-      `failed=${device.failed}, exhausted=${device.exhausted}, lastSeen=${new Date(device.last_seen_at).toISOString()}`);
+      `failed=${device.failed}, exhausted=${device.exhausted}, oldestRecorded=${iso(device.oldest_recorded_at)}, ` +
+      `lastAttempt=${iso(device.last_attempt_at)}, maxProgress=${device.max_progress}%, lastSeen=${iso(device.last_seen_at)}`);
+    if (device.latest_error) console.log(`  latestError=${String(device.latest_error).replace(/\s+/g, ' ').slice(0, 160)}`);
+  }
+
+  // Diagnostics must never block the cleanup itself.
+  try {
+  // Server-confirmed uploads per recording PC, to tell a draining queue from a stuck one.
+  const uploads = await pool.query(
+    `SELECT COALESCE(s.code, 'Unknown') AS pc,
+            COUNT(*) FILTER (WHERE va.created_at >= NOW() - INTERVAL '1 hour')::int AS last_hour,
+            COUNT(*)::int AS last_day, MAX(va.created_at) AS latest
+     FROM video_assets va
+     JOIN recording_sessions rs ON rs.id = va.recording_session_id
+     LEFT JOIN stations s ON s.id = rs.station_id
+     WHERE va.created_at >= NOW() - INTERVAL '1 day'
+       AND va.upload_status IN ('completed', 'uploaded')
+       AND ($1::uuid IS NULL OR va.organization_id = $1::uuid)
+     GROUP BY s.code ORDER BY s.code`,
+    [organizationId],
+  );
+  for (const row of uploads.rows) {
+    console.log(`Uploads confirmed: pc=${row.pc}, lastHour=${row.last_hour}, last24h=${row.last_day}, latest=${iso(row.latest)}`);
+  }
+
+  // Item-count recording limit: seconds-per-item x total quantity, checked
+  // against uploaded durations (5 s grace for the 2 s chunk boundary).
+  const limits = await pool.query(
+    `SELECT COALESCE(s.code, 'Unknown') AS pc,
+            COALESCE(ps.recording_seconds_per_item, 30) AS per_item,
+            COUNT(*)::int AS videos,
+            COUNT(mo.id)::int AS with_qty,
+            COUNT(*) FILTER (WHERE COALESCE(mo.total_qty, 0) <= 1)::int AS qty1,
+            COUNT(*) FILTER (WHERE mo.total_qty = 2)::int AS qty2,
+            COUNT(*) FILTER (WHERE mo.total_qty = 3)::int AS qty3,
+            COUNT(*) FILTER (WHERE mo.total_qty > 3)::int AS qty_more,
+            COUNT(*) FILTER (WHERE va.duration_ms >
+              (GREATEST(COALESCE(mo.total_qty, 1), 1) * COALESCE(ps.recording_seconds_per_item, 30) + 5) * 1000)::int AS over_limit,
+            ROUND(MAX(va.duration_ms) / 1000.0)::int AS max_seconds
+     FROM video_assets va
+     JOIN recording_sessions rs ON rs.id = va.recording_session_id
+     LEFT JOIN stations s ON s.id = rs.station_id
+     LEFT JOIN packing_settings ps ON ps.organization_id = va.organization_id
+     LEFT JOIN LATERAL (
+       SELECT m.id, m.total_qty FROM marketplace_orders m
+       WHERE m.organization_id = va.organization_id AND UPPER(m.tracking_id) = UPPER(rs.tracking_id)
+       ORDER BY m.updated_at DESC NULLS LAST LIMIT 1
+     ) mo ON TRUE
+     WHERE va.created_at >= NOW() - INTERVAL '1 day' AND va.duration_ms IS NOT NULL
+       AND ($1::uuid IS NULL OR va.organization_id = $1::uuid)
+     GROUP BY s.code, ps.recording_seconds_per_item ORDER BY s.code`,
+    [organizationId],
+  );
+  for (const row of limits.rows) {
+    console.log(`Recording limit (24h): pc=${row.pc}, secondsPerItem=${row.per_item}, videos=${row.videos}, withQty=${row.with_qty}, ` +
+      `qty1=${row.qty1}, qty2=${row.qty2}, qty3=${row.qty3}, qtyMore=${row.qty_more}, overLimit=${row.over_limit}, maxSeconds=${row.max_seconds}`);
+  }
+  } catch (err) {
+    console.warn('Upload/recording diagnostics skipped:', err instanceof Error ? err.message : err);
   }
 
   if (mode === 'all') {
@@ -104,7 +167,7 @@ async function run() {
     console.log(
       `Matched stale rows: ${rows.length} (completed=${completedMatches}, >250MB=${oversizedCount}, age>${staleDays}d=${ageStaleCount})`,
     );
-    console.log('Only telemetry for the exact recording with a confirmed completed upload is auto-pruned; pending and failed recordings are preserved.');
+    console.log('Only telemetry for the exact recording with a confirmed completed upload is auto-pruned; unconfirmed pending and failed recordings are preserved.');
 
     if (!dryRun && rows.length > 0) {
       const pruneQuery = buildPruneStaleUploadQueueQuery(organizationId, staleDays);
