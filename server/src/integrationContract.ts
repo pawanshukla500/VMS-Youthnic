@@ -84,11 +84,11 @@ export const integrationSchemas = {
   } } },
 };
 export const integrationExamples: Record<string, unknown> = {
-  videos: { data: [{ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', tracking_id: 'SF4729054594FPL', order_id: 'FN6042808575', marketplace: 'Ajio', upload_status: 'completed', recorded_at: '2026-12-18T12:00:00Z', duration_ms: '20000', size_bytes: '5000000' }], pagination: { limit: 25, offset: 0, hasMore: false } },
-  video: { data: { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', tracking_id: 'SF4729054594FPL', order_id: 'FN6042808575', marketplace: 'Ajio', upload_status: 'completed', recorded_at: '2026-12-18T12:00:00Z' } },
+  videos: { data: [{ id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', tracking_id: 'SF0000000001FPL', order_id: 'FN0000000001', marketplace: 'Ajio', upload_status: 'completed', recorded_at: '2026-12-18T12:00:00Z', duration_ms: '20000', size_bytes: '5000000' }], pagination: { limit: 25, offset: 0, hasMore: false } },
+  video: { data: { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', tracking_id: 'SF0000000001FPL', order_id: 'FN0000000001', marketplace: 'Ajio', upload_status: 'completed', recorded_at: '2026-12-18T12:00:00Z' } },
   playback: { data: { url: 'https://storage.googleapis.com/bucket/video?signature=EXAMPLE', expiresAt: '2026-12-18T12:05:00Z' } },
-  orders: { data: [{ tracking_id: 'SF4729054594FPL', order_id: 'FN6042808575', marketplace: 'Ajio', items: [{ sku: 'KURTA_XL', quantity: 2 }] }], pagination: { limit: 25, offset: 0, hasMore: false } },
-  tracking: { data: { trackingId: 'SF4729054594FPL', videos: { data: [], pagination: { limit: 25, offset: 0, hasMore: false } }, orders: { data: [], hasMore: false }, mappings: { data: [], hasMore: false } } },
+  orders: { data: [{ tracking_id: 'SF0000000001FPL', order_id: 'FN0000000001', marketplace: 'Ajio', items: [{ sku: 'KURTA_XL', quantity: 2 }] }], pagination: { limit: 25, offset: 0, hasMore: false } },
+  tracking: { data: { trackingId: 'SF0000000001FPL', videos: { data: [], pagination: { limit: 25, offset: 0, hasMore: false } }, orders: { data: [], hasMore: false }, mappings: { data: [], hasMore: false } } },
   marketplaces: { data: [{ marketplace: 'Ajio', video_count: 12 }], pagination: { limit: 25, offset: 0, hasMore: false } },
   stations: { data: [{ id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', code: 'S1', name: 'Station 1', active: true, created_at: '2026-12-18T12:00:00Z' }], pagination: { limit: 25, offset: 0, hasMore: false } },
 };

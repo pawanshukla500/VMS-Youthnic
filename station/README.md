@@ -16,6 +16,9 @@ Windows 10 or 11, 64-bit (.NET Framework 4.8 is built in), a webcam of at least
 3. Scan the shipping label: the order shows and recording starts.
 4. Tick each item, `F8` for a photo, then **Stop** or scan the next label.
 
+A Flipkart or Myntra (EJ & VB) label is refused with a beep and a red notice and
+is not recorded: those parcels are packed in the Flipkart VMS application.
+
 ## Video
 
 - Up to 2560×1440 at 30 fps, H.264 (High profile) in MP4, written by the PC's

@@ -14,6 +14,21 @@ read-only [integration API](INTEGRATION_API.md) instead.
   `GET /api/openapi.json` (any signed-in account; limited to what it may call).
   The integration API's is `GET /api/v1/openapi.json` with an `X-API-Key`.
 
+The same station routes, with examples and error codes, are readable without
+signing in at `https://vms.youthnic.shop/docs/api`.
+
+## Flipkart and Myntra parcels
+
+Flipkart, Myntra Ethnic Junction and Myntra VB Export parcels are packed in the
+separate Flipkart VMS application, not here. Both resolve routes answer with
+`scanBlock`: `null`, or `{ code: "scan_blocked", marketplace, account, message }`.
+A station must not record when it is set: beep, show `message`, keep the scan
+input focused. Attempt registration and `POST /api/videos/upload` answer `422`
+with `code: "scan_blocked"`; do not retry, keep the local file. Without a server
+answer a station refuses barcodes shaped like `FMP…`, `OD` + 18 digits, `MYS…`
+and `MYE…`. Recordings made before the rule went live are accepted for 72 hours, and ones
+the server already held as queued before it are accepted at any time.
+
 ## Order of one parcel
 
 1. `GET /api/me` once after sign-in.
@@ -83,7 +98,8 @@ differs is refused with `409`.
 | 200 | Saved. The station may delete its copy. |
 | 400 | Invalid field, path outside the organization, or under 720p. |
 | 409 | Object missing, wrong size/owner, or a newer attempt exists. Upload again. |
-| 503 | Storage could not be checked. Retry. |
+| 422 | `scan_blocked`: a Flipkart or Myntra parcel. Do not retry. |
+| 503 | Storage or the marketplace rule could not be checked. Retry. |
 
 ### `POST /api/video-upload-queue/sync` and `/commands/ack`
 

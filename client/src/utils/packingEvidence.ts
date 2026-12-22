@@ -53,6 +53,13 @@ export async function queueItemTick(
   return entry;
 }
 
+/** Drop the ticks and photos of a recording that is not going to be kept. */
+export async function discardEvidence(recordingId: string): Promise<void> {
+  const db = await initDB();
+  const all = await db.getAll('packing_evidence');
+  await Promise.all(all.filter((entry) => entry.recordingId === recordingId).map((entry) => db.delete('packing_evidence', entry.id)));
+}
+
 export async function countQueuedPhotos(recordingId: string): Promise<number> {
   const all = await (await initDB()).getAll('packing_evidence');
   return all.filter((entry) => entry.recordingId === recordingId && entry.kind === 'image').length;

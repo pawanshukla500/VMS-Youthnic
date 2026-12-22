@@ -131,6 +131,8 @@ import { registerIntegrationApi } from './integrationApi';
 import { ensurePackingSettingsTable, loadPackingSettings, registerPackingSettingsRoutes, DEFAULT_RECORDING_SECONDS_PER_ITEM } from './packingSettings';
 import { PACKING_EVIDENCE_SCHEMA, registerPackingEvidenceRoutes } from './packingEvidence';
 import { registerApiDocsRoutes } from './apiDocs';
+import { registerPublicDocsRoutes } from './publicDocs';
+import { findScanBlock, refuseUpload, scanBlockedBody, SCAN_BLOCK_SCHEMA } from './scanRestriction';
 import { registerStationMonitorRoutes, STATION_MONITOR_SCHEMA } from './stationMonitor';
 import { endedAtWithin, RECORDING_DETAIL_COLUMNS, sanitizeRecordingDetails } from './recordingDetails';
 import { verifyUploadedObject } from './uploadVerification';
@@ -1022,6 +1024,37 @@ if (!fs.existsSync(uploadsDir)) {
   fs.mkdirSync(uploadsDir, { recursive: true });
 }
 
+const requireAuth = (request: FastifyRequest, reply: FastifyReply) =>
+  authMiddleware(pool)(request, reply);
+
+// Single-use desktop-download tickets (ticket string -> expiry epoch ms).
+// Single Node process by deployment; a restart just invalidates outstanding
+// 60s tickets and the button mints a fresh one.
+const downloadTicketStore = new Map<string, number>();
+
+// Shared installer serving: fast public CDN redirect, else stream the local
+// copy. Used by the Bearer-token route, the public ticket route, and nothing
+// else (the updater feed serves allowlisted static files directly).
+async function sendLatestInstaller(reply: any, dir: string) {
+  const publicUrl = getDesktopPublicDownloadUrl(dir);
+  if (publicUrl) return reply.redirect(publicUrl);
+  const latest = findLatestInstaller(dir);
+  if (!latest) {
+    return reply.status(404).send({ error: 'No desktop installer published yet' });
+  }
+  reply.header('Content-Type', 'application/octet-stream');
+  reply.header('Content-Disposition', `attachment; filename="${latest.file}"`);
+  reply.header('Content-Length', String(latest.sizeBytes));
+  return reply.send(fs.createReadStream(path.join(dir, latest.file)));
+}
+
+// Every route below is declared inside this plugin: a route declared directly on
+// the root is added before the rate-limit plugin has loaded and gets no limit.
+server.register(async (server) => {
+
+// Public API reference (examples only, no login, no database).
+registerPublicDocsRoutes(server);
+
 // Health checks (excluded from rate limiting: Traefik polls these)
 // Docker / Traefik probe this every 30 s: log only problems.
 server.get('/health/live', { logLevel: 'warn', config: { rateLimit: false } }, async (request, reply) => {
@@ -1124,8 +1157,6 @@ server.get<{ Params: { token: string } }>('/api/public/videos/:token', { config:
   }
 });
 
-const requireAuth = (request: FastifyRequest, reply: FastifyReply) =>
-  authMiddleware(pool)(request, reply);
 
 server.register(async scope => {
   await registerIntegrationApi(scope, {
@@ -1222,26 +1253,7 @@ server.get('/api/admin/ajio-gmail/callback', async (req, reply) => {
   }
 });
 
-// Single-use desktop-download tickets (ticket string -> expiry epoch ms).
-// Single Node process by deployment; a restart just invalidates outstanding
-// 60s tickets and the button mints a fresh one.
-const downloadTicketStore = new Map<string, number>();
 
-// Shared installer serving: fast public CDN redirect, else stream the local
-// copy. Used by the Bearer-token route, the public ticket route, and nothing
-// else (the updater feed serves allowlisted static files directly).
-async function sendLatestInstaller(reply: any, dir: string) {
-  const publicUrl = getDesktopPublicDownloadUrl(dir);
-  if (publicUrl) return reply.redirect(publicUrl);
-  const latest = findLatestInstaller(dir);
-  if (!latest) {
-    return reply.status(404).send({ error: 'No desktop installer published yet' });
-  }
-  reply.header('Content-Type', 'application/octet-stream');
-  reply.header('Content-Disposition', `attachment; filename="${latest.file}"`);
-  reply.header('Content-Length', String(latest.sizeBytes));
-  return reply.send(fs.createReadStream(path.join(dir, latest.file)));
-}
 
 server.post('/api/jobs/order-mappings/reconcile', { config: { rateLimit: JOB_RATE_LIMIT } }, async (req, reply) => {
   const denied = jobAuthReply(
@@ -1597,6 +1609,7 @@ server.post('/api/jobs/daily-report', { config: { rateLimit: JOB_RATE_LIMIT } },
     return reply.status(500).send({ error: 'Failed to build daily report' });
   }
 });
+}); // end of the root routes
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -1703,6 +1716,46 @@ async function resolveScanTracking(organizationId: string, scanned: string): Pro
     return { kind: 'ambiguous', canonicalTrackingId: null, candidates: [...new Set(ids)].sort().slice(0, 10) };
   }
   return classifyTrackingMatch(code, ids);
+}
+
+// The courier-suffix pattern is quadratic on junk input: only for real ids.
+function scanSpellings(trackingId: string): string[] {
+  return isLookupTracking(trackingId) ? trackingCandidates(trackingId, [normalizeTracker(trackingId)]) : [trackingId];
+}
+
+// Flipkart / Myntra parcels are refused before their video is stored (and, for
+// newer apps, before its bytes are sent).
+async function refuseBlockedUpload(
+  organizationId: string,
+  upload: { recordingId: unknown; trackingId: string; orderId: unknown; marketplace: unknown; recordedAtMs: unknown },
+) {
+  let order = null;
+  let candidates: string[] | undefined;
+  if (upload.trackingId !== 'UNKNOWN') {
+    order = await findSyncedOrder(organizationId, upload.trackingId);
+    // A parcel Order Imports already names needs no read of the source databases.
+    const mapped = order || (await pool.query(
+      'SELECT 1 FROM marketplace_order_mappings WHERE organization_id = $1 AND tracking_id = $2 LIMIT 1',
+      [organizationId, upload.trackingId],
+    )).rows.length > 0;
+    if (!mapped) {
+      order = await findOrCopySyncedOrder(organizationId, upload.trackingId);
+      // Part of a tracking id that fits several shipments: same answer as the lookup gives.
+      if (!order && isFuzzyEligible(upload.trackingId)) {
+        candidates = (await resolveScanTracking(organizationId, upload.trackingId).catch(() => null))?.candidates;
+      }
+    }
+  }
+  return refuseUpload(pool, organizationId, {
+    recordingId: upload.recordingId,
+    recordedAtMs: upload.recordedAtMs,
+    scan: {
+      codes: [...scanSpellings(upload.trackingId), order?.tracking_id, upload.orderId],
+      records: [order],
+      claimedMarketplace: upload.marketplace,
+      candidates,
+    },
+  });
 }
 
 // Synced order for a scan; on a miss (AWB newer than the last copy run, or
@@ -2773,6 +2826,7 @@ async function ensureRuntimeTables() {
   await pool.query(PACKING_EVIDENCE_SCHEMA);
   await pool.query(RECORDING_DETAIL_COLUMNS);
   await pool.query(STATION_MONITOR_SCHEMA);
+  await pool.query(SCAN_BLOCK_SCHEMA);
 }
 
 async function applyRetentionPoliciesForOrganization(
@@ -2913,7 +2967,19 @@ server.register(async (protectedRoutes) => {
   // owner/org; the browser cannot select another user's tenant.
   protectedRoutes.post('/api/video-upload-queue/attempt', async (req, reply) => {
     try {
-      const result = await registerUploadAttempt(pool, (req as any).user, req.body);
+      const report = (req.body as any)?.recording;
+      const user = (req as any).user;
+      if (report && typeof report === 'object' && user.organization_id) {
+        const blocked = await refuseBlockedUpload(user.organization_id, {
+          recordingId: report.id,
+          trackingId: normalizeScanId(report.trackingId) || 'UNKNOWN',
+          orderId: report.orderId,
+          marketplace: report.marketplace,
+          recordedAtMs: report.timestamp,
+        });
+        if (blocked) return reply.status(422).send(scanBlockedBody(blocked));
+      }
+      const result = await registerUploadAttempt(pool, user, req.body);
       return reply.status(result.statusCode).send(result.body);
     } catch (err) {
       req.log.error({ err }, 'Failed to register upload attempt');
@@ -3050,6 +3116,16 @@ server.register(async (protectedRoutes) => {
     const heightNum = Number(height);
     if (Number.isFinite(heightNum) && heightNum > 0 && heightNum < 720) {
       return reply.status(400).send({ error: 'height below MIN_RECORDING_HEIGHT (720)' });
+    }
+
+    try {
+      const blocked = await refuseBlockedUpload(user.organization_id, {
+        recordingId: id, trackingId: normalizedTrackingId, orderId, marketplace, recordedAtMs: timestampMs,
+      });
+      if (blocked) return reply.status(422).send(scanBlockedBody(blocked));
+    } catch (err) {
+      req.log.error({ err }, 'Could not check the marketplace scan rule');
+      return reply.status(503).send({ error: 'Could not check this parcel. Retry.' });
     }
 
     // The bytes must be in Storage, under this recording's own file name,
@@ -3290,8 +3366,13 @@ server.register(async (protectedRoutes) => {
       );
       if (res.rows[0]) {
         const row = res.rows[0];
+        const scanBlock = await findScanBlock(pool, user.organization_id, {
+          codes: scanSpellings(trackingId.toUpperCase()),
+          records: [row],
+        });
         // Acknowledged-only Ajio rows file the video under Ajio, no rename.
         return {
+          scanBlock,
           mapping: { ...row, order_id: row.rename_order === false ? null : row.order_id },
           source: 'mapping',
           scannedTrackingId: trackingId,
@@ -3307,6 +3388,10 @@ server.register(async (protectedRoutes) => {
       if (!synced) {
         const fuzzy = await resolveScanTracking(user.organization_id, trackingId).catch(() => null);
         return {
+          scanBlock: await findScanBlock(pool, user.organization_id, {
+            codes: [...scanSpellings(trackingId.toUpperCase()), fuzzy?.canonicalTrackingId],
+            candidates: fuzzy?.candidates,
+          }),
           mapping: null,
           scannedTrackingId: trackingId,
           canonicalTrackingId: fuzzy?.canonicalTrackingId ?? null,
@@ -3315,6 +3400,10 @@ server.register(async (protectedRoutes) => {
         };
       }
       return {
+        scanBlock: await findScanBlock(pool, user.organization_id, {
+          codes: [...scanSpellings(trackingId.toUpperCase()), synced.tracking_id],
+          records: [synced],
+        }),
         mapping: {
           tracking_id: synced.tracking_id,
           order_id: recordingOrderId(synced),
@@ -3393,7 +3482,14 @@ server.register(async (protectedRoutes) => {
         ? (isAjioRenameOrderId(rawOrderId) ? rawOrderId : null)
         : rawOrderId;
 
+      const scanBlock = await findScanBlock(pool, user.organization_id, {
+        codes: [...candidates, order?.tracking_id, mapping?.tracking_id, fuzzyMatch?.canonicalTrackingId],
+        records: [mapping, order],
+        candidates: order || mapping ? undefined : fuzzyMatch?.candidates,
+      });
+
       return {
+        scanBlock,
         trackingId: order?.tracking_id || mapping?.tracking_id || trackingId,
         scannedTrackingId: trackingId,
         canonicalTrackingId: order?.tracking_id || mapping?.tracking_id || null,

@@ -26,6 +26,9 @@ import { useNavigate } from 'react-router-dom';
 import { SafeImage, ConfirmDialog } from '../components/ui';
 import { MultiItemAlert } from '../components/MultiItemAlert';
 import { WrongScanAlert, WRONG_SCAN_ALERT_MS } from '../components/WrongScanAlert';
+import { ScanBlockedAlert } from '../components/ScanBlockedAlert';
+import { shapeScanBlock, SCAN_BLOCK_ALERT_MS, type ScanBlock } from '../utils/scanBlock';
+import { discardEvidence } from '../utils/packingEvidence';
 import { MULTI_ITEM_ALERT_MS, multiItemHeadline, summarizeParcel } from '../utils/multiItem';
 
 const CAMERA_CONSTRAINTS: MediaStreamConstraints[] = [
@@ -202,6 +205,13 @@ export default function PackingStation() {
   const [recordingStartedAt, setRecordingStartedAt] = useState<number | null>(null);
   const [wrongScan, setWrongScan] = useState<{ code: string; reason: string; at: number } | null>(null);
   const [pendingScanConfirm, setPendingScanConfirm] = useState<{ scanned: string; candidates: string[]; notFound: boolean } | null>(null);
+  const [blockedScan, setBlockedScan] = useState<{ code: string; block: ScanBlock; at: number; recorded: boolean } | null>(null);
+  // Tracking id of the last capture that really started.
+  const recordedTrackingRef = useRef<string | null>(null);
+  // Recordings stopped because their parcel turned out to be refused.
+  const discardedRecordingsRef = useRef(new Set<string>());
+  // The answer the scan itself just got, so showing the parcel does not ask again.
+  const scanAnswerRef = useRef<OrderContext | null>(null);
   const [uploadQueueSnapshot, setUploadQueueSnapshot] = useState<{
     scopeKey: string;
     pendingCount: number;
@@ -426,8 +436,13 @@ export default function PackingStation() {
     let cancelled = false;
     (async () => {
       try {
-        const token = currentUser ? await currentUser.getIdToken() : null;
-        const ctx = await resolveOrderContext(trackingId, getApiBaseUrl(), token);
+        const scanned = scanAnswerRef.current;
+        scanAnswerRef.current = null; // used once: Retry and re-scans ask the server
+        let ctx = scanned?.trackingId === trackingId ? scanned : null;
+        if (!ctx) {
+          const token = currentUser ? await currentUser.getIdToken() : null;
+          ctx = await resolveOrderContext(trackingId, getApiBaseUrl(), token);
+        }
         if (!cancelled && orderRequestRef.current === requestId) {
           setOrderCtx(ctx);
           if (ctx?.trackingId) {
@@ -669,6 +684,52 @@ export default function PackingStation() {
     };
   }, [wrongScan]);
 
+  // Refused-parcel warning: closes itself, or on Esc.
+  useEffect(() => {
+    if (!blockedScan) return;
+    const timer = setTimeout(() => setBlockedScan(null), SCAN_BLOCK_ALERT_MS);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBlockedScan(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [blockedScan]);
+
+  const refuseScan = (code: string, block: ScanBlock, recorded = false) => {
+    setWrongScan(null);
+    setPendingScanConfirm(null);
+    setBlockedScan({ code, block, at: Date.now(), recorded });
+    // Nothing is being recorded: the last parcel must not sit beside the warning.
+    if (!activeSessionIdRef.current) setTrackingId('');
+    playErrorBeep();
+    focusScanInput();
+  };
+
+  // The order behind the parcel being recorded showed up after capture had
+  // started (label just printed): stop, and keep nothing of it.
+  useEffect(() => {
+    const block = orderCtx?.scanBlock;
+    // Only the server's own answer may touch a capture: a failed re-check
+    // leaves a shape guess, which must not throw footage away.
+    if (!block || block.guessed) return;
+    const tracking = orderCtx!.trackingId;
+    const sessionId = activeSessionIdRef.current;
+    if (sessionId && activeSessionTrackingRef.current === tracking) {
+      discardedRecordingsRef.current.add(sessionId);
+      recordedTrackingRef.current = null;
+      void stopRecording({ flushChunk: false });
+      setTrackingId('');
+      refuseScan(tracking, block);
+    } else if (!sessionId && recordedTrackingRef.current === tracking) {
+      // Capture had already ended: the packer still has to hear about it.
+      recordedTrackingRef.current = null;
+      refuseScan(tracking, block, true);
+    }
+  }, [orderCtx]);
+
   const generateRecordingId = () => {
     if (crypto.randomUUID) {
       return crypto.randomUUID();
@@ -781,6 +842,7 @@ export default function PackingStation() {
         videoBitsPerSecond: adaptiveBps
       });
       mediaRecorder.start(2000); // Emit chunk every 2s
+      recordedTrackingRef.current = newTrackingId || 'UNKNOWN';
       // Item limit measured from the moment capture starts. The timer lives
       // here, not in the upload queue, so outages never extend it; the chunk
       // handler re-checks it in case a hidden window delays this timer.
@@ -929,6 +991,11 @@ export default function PackingStation() {
             console.warn(`[recording] ${newTrackingId}: ${describeRecordingStats(stats)}`);
           }
           await chunkWriteQueue;
+          if (discardedRecordingsRef.current.delete(recordId)) {
+            await discardEvidence(recordId);
+            await clearActiveRecording(recordId);
+            return;
+          }
           const active = await getActiveRecordings();
           const currentActive = active.find(r => r.id === recordId);
           const chunks = currentActive ? await getRecordingChunks(recordId) : [];
@@ -1141,8 +1208,8 @@ export default function PackingStation() {
   // A wrong/short scan owns the screen: drop the multi-item pop-up rather
   // than letting its timer expire unseen behind the other alert.
   useEffect(() => {
-    if (wrongScan || pendingScanConfirm) setMultiAlertFor(null);
-  }, [wrongScan, pendingScanConfirm]);
+    if (wrongScan || pendingScanConfirm || blockedScan) setMultiAlertFor(null);
+  }, [wrongScan, pendingScanConfirm, blockedScan]);
 
   // Scan success chirp (recording started, next parcel ready).
 
@@ -1172,9 +1239,13 @@ export default function PackingStation() {
       // A newer tracking scan supersedes any older confirmation dialog:
       // picking its stale shipment must never stop this recording.
       setPendingScanConfirm(null);
+      setBlockedScan(null);
 
       // Tracking scan: stop the current parcel (if any), start this one.
-      playBeep();
+      // A barcode that looks like Flipkart / Myntra is asked about first, so a
+      // refused parcel leaves the current recording running.
+      const suspect = shapeScanBlock(scannedCode);
+      if (!suspect) playBeep();
 
       transitionQueue.current = transitionQueue.current.then(async () => {
         try {
@@ -1191,6 +1262,19 @@ export default function PackingStation() {
               focusScanInput();
               return;
             }
+          }
+          const token = currentUser ? await currentUser.getIdToken().catch(() => null) : null;
+          let ctx: OrderContext | null = null;
+          if (suspect) {
+            ctx = token ? await resolveOrderContext(scannedCode, getApiBaseUrl(), token) : null;
+            const block = ctx ? ctx.scanBlock : suspect;
+            if (block) {
+              refuseScan(scannedCode, block);
+              return;
+            }
+            playBeep();
+          }
+          if (activeSessionIdRef.current) {
             await stopRecording();
           }
           // Resolve before capture: canonical tracking id + verified piece
@@ -1199,9 +1283,12 @@ export default function PackingStation() {
           // server (offline) keeps the record-now behaviour.
           let recordTrackingId = scannedCode;
           let pieceCount: number | null = null;
-          const token = currentUser ? await currentUser.getIdToken().catch(() => null) : null;
           if (token) {
-            const ctx = await resolveOrderContext(scannedCode, getApiBaseUrl(), token);
+            ctx = ctx ?? await resolveOrderContext(scannedCode, getApiBaseUrl(), token);
+            if (ctx.scanBlock) {
+              refuseScan(scannedCode, ctx.scanBlock);
+              return;
+            }
             if (ctx.matchKind === 'ambiguous' && ctx.candidates.length > 0) {
               setPendingScanConfirm({ scanned: scannedCode, candidates: ctx.candidates, notFound: false });
               playErrorBeep();
@@ -1219,6 +1306,7 @@ export default function PackingStation() {
               pieceCount = orderPieceCount(ctx);
             }
           }
+          scanAnswerRef.current = isVerifiedScanMatch(ctx) ? ctx : null;
           await startRecording(recordTrackingId, { scannedTrackingId: scannedCode, pieceCount });
         } catch (err) {
           console.error("Recording transition error:", err);
@@ -1241,12 +1329,18 @@ export default function PackingStation() {
         }
         let pieceCount: number | null = null;
         const token = currentUser ? await currentUser.getIdToken().catch(() => null) : null;
-        if (token) {
-          const ctx = await resolveOrderContext(canonicalTrackingId, getApiBaseUrl(), token);
+        const ctx = token ? await resolveOrderContext(canonicalTrackingId, getApiBaseUrl(), token) : null;
+        const block = ctx ? ctx.scanBlock : shapeScanBlock(canonicalTrackingId);
+        if (block) {
+          refuseScan(canonicalTrackingId, block);
+          return;
+        }
+        if (ctx) {
           if (isVerifiedScanMatch(ctx)) {
             pieceCount = orderPieceCount(ctx);
           }
         }
+        scanAnswerRef.current = ctx && isVerifiedScanMatch(ctx) ? ctx : null;
         await startRecording(canonicalTrackingId, { scannedTrackingId: scanned, pieceCount });
       } catch (err) {
         console.error("Confirmed recording error:", err);
@@ -1454,6 +1548,18 @@ export default function PackingStation() {
           reason={wrongScan.reason}
           onClose={() => {
             setWrongScan(null);
+            focusScanInput();
+          }}
+        />
+      )}
+      {blockedScan && (
+        <ScanBlockedAlert
+          key={blockedScan.at}
+          code={blockedScan.code}
+          block={blockedScan.block}
+          recorded={blockedScan.recorded}
+          onClose={() => {
+            setBlockedScan(null);
             focusScanInput();
           }}
         />

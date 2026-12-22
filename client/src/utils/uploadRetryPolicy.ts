@@ -1,3 +1,5 @@
+import { isRefusedUpload } from './scanBlock';
+
 export type UploadQueueStatus = 'pending' | 'uploading' | 'failed' | 'completed';
 
 const INITIAL_RETRY_DELAY_MS = 10_000;
@@ -109,6 +111,8 @@ export function getNextRetryState(retryCount: number, now = Date.now(), random =
 
 export function planUploadFailure(record: UploadClaimState, error: string, now = Date.now(), random = Math.random): Partial<UploadClaimState> {
   const retry = getNextRetryState(record.retryCount || 0, now, random);
+  // A refusal is final: the video stays on this computer for review.
+  if (isRefusedUpload(error)) retry.retryCount = Math.max(retry.retryCount, MAX_UPLOAD_ATTEMPTS);
   return {
     status: 'failed',
     retryCount: retry.retryCount,

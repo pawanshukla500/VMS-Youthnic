@@ -37,7 +37,7 @@ export function WrongScanAlert({
           </p>
           <p id="wrong-scan-reason" className="text-sm text-on-surface">{reason}</p>
           <p className="text-sm font-semibold text-on-surface">
-            Scan the courier AWB on the shipping label (e.g. VL…, SF…, FMP… or the long number).
+            Scan the courier AWB on the shipping label (e.g. VL…, SF… or the long number).
           </p>
           <p className="text-xs text-on-surface-variant">Nothing was recorded for this scan.</p>
         </div>

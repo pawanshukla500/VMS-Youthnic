@@ -140,6 +140,7 @@ namespace Pvms.Station.App
                 { "station", text("StationText") }, { "network", text("NetworkText") }, { "camera", text("CameraText") }, { "uploads", text("UploadText") },
                 { "session", text("SessionText") }, { "limit", text("LimitText") },
                 { "wrongScan", shown("WrongScan") ? text("WrongReason") : null },
+                { "blocked", shown("BlockedScan") ? text("BlockedTitle") + ": " + text("BlockedMessage") : null },
                 { "managedMb", GC.GetTotalMemory(false) / 1048576 },
                 { "confirm", shown("ConfirmOverlay") ? text("ConfirmTitle") : null },
                 { "multi", shown("MultiOverlay") ? text("MultiTitle") : null },

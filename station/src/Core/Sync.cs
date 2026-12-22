@@ -237,6 +237,8 @@ namespace Pvms.Station.Core
             store.Update(id, r =>
             {
                 r.RetryCount = r.RetryCount + 1;
+                // A refusal is final: the video stays on this computer for review.
+                if (ScanBlock.IsRefusedUpload(error)) r.RetryCount = Math.Max(r.RetryCount, RetryPolicy.MaxAttempts);
                 r.Status = "failed";
                 r.FailedAt = now;
                 r.Error = Http.Truncate(error, 500);

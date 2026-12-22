@@ -211,6 +211,31 @@ docker-compose -f docker-compose.hostinger.yml up --build
 - A new server route needs an entry in `server/src/apiDocs.ts` (a test fails
   otherwise).
 
+## Marketplace scan block (Flipkart, Myntra EJ and VB)
+- Those parcels are packed in the separate Flipkart VMS application. Only
+  packing is refused: the copy, sync, reports and viewing stay as they were.
+- The rule is `server/src/scanRestriction.ts` (any Flipkart or Myntra account;
+  record or claim names it, else the barcode shape `FMP…`, `OD`+18 digits,
+  `MYS…`/`MYE…`). Resolve routes answer `scanBlock`; attempt and upload answer
+  422 `scan_blocked`. Recordings made before the rule (`app_rules`) are
+  accepted for 72 h (queued on the server before it: any time). A guess from
+  the barcode shape refuses a scan but never stops or discards a running
+  recording. Never add an upload path that skips `refuseUpload`.
+- Web (`client/src/utils/scanBlock.ts`) and station (`ScanBlock` in
+  `station/src/Core/Rules.cs`) repeat only the shape rule and the message:
+  keep the three in step. A refused upload is terminal (no retries, the local
+  file is kept).
+
+## Public API reference
+- `/docs/api` (no login) renders `GET /api/public/openapi.json`, built by
+  `server/src/publicDocs.ts` from the integration contract and the `public` and
+  `user` routes of `apiDocs.ts`. Manager, admin and job routes are never
+  listed; examples use made-up ids. The page is under `/docs` because Traefik
+  sends `/api*` to the backend.
+- Root routes in `server/src/index.ts` must stay inside the
+  `server.register` block: a route declared before the rate-limit plugin loads
+  gets no limit (`publicDocs.test.ts` checks).
+
 ## Scanned ids (packing page)
 - Tracking ids are stored in CAPITALS everywhere
   (`normalizeScannedId`, upload worker, server `normalizeScanId`, Order

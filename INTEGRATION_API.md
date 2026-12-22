@@ -2,6 +2,10 @@
 
 Packing stations and the desktop app use the [station API](STATION_API.md).
 
+Developers without a VMS account can read the endpoints, parameters, examples,
+error codes and limits at `https://vms.youthnic.shop/docs/api` (OpenAPI file:
+`/api/public/openapi.json`).
+
 ## Administration
 
 Log in as an **ADMIN**, then open **Settings → Manage API access**:

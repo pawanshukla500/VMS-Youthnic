@@ -6,6 +6,7 @@
 
 import { isMeeshoMarketplace } from './scanFlow';
 import { shipmentPieceCount } from './recordingDuration';
+import { parseScanBlock, shapeScanBlock, type ScanBlock } from './scanBlock';
 
 export interface OrderLineItem {
   sku: string;
@@ -43,6 +44,8 @@ export interface OrderContext {
   canonicalTrackingId: string | null;
   matchKind: TrackingMatchKind | null;
   candidates: string[];
+  // Set when this parcel must not be recorded here (Flipkart / Myntra).
+  scanBlock?: ScanBlock;
 }
 
 const SOURCES: OrderContextSource[] = ['mapping', 'forward-scan', 'manual', 'none'];
@@ -74,6 +77,7 @@ export async function resolveOrderContext(
     trackingId, orderId: null, marketplace: null, channel: null, isMeesho: false,
     statusId: null, status: null, statusGroup: null, items: [], source: 'none',
     scannedTrackingId: trackingId, canonicalTrackingId: null, matchKind: null, candidates: [],
+    scanBlock: shapeScanBlock(trackingId) ?? undefined,
   };
   if (!trackingId || !apiUrl || !token || trackingId === 'UNKNOWN') return fallback;
 
@@ -112,6 +116,7 @@ export async function resolveOrderContext(
         statusGroup: textOrNull(data?.statusGroup),
         items: Array.isArray(data?.items) ? data.items.map(cleanItem) : [],
         source: SOURCES.includes(data?.source) ? data.source : 'none',
+        scanBlock: data && 'scanBlock' in data ? parseScanBlock(data.scanBlock) ?? undefined : fallback.scanBlock,
       };
     }
   } catch {
@@ -132,10 +137,12 @@ export async function resolveOrderContext(
     }
     if (!fallbackResponse.ok) return fallback;
     const data = await fallbackResponse.json();
-    if (!data?.mapping) return fallback;
+    const scanBlock = data && 'scanBlock' in data ? parseScanBlock(data.scanBlock) ?? undefined : fallback.scanBlock;
+    if (!data?.mapping) return { ...fallback, scanBlock };
     const marketplace = data.mapping.marketplace || null;
     return {
       ...fallback,
+      scanBlock,
       orderId: data.mapping.order_id || null,
       marketplace,
       isMeesho: isMeeshoMarketplace(marketplace),
@@ -173,7 +180,10 @@ export function shouldAutoRefreshOrder(ctx: OrderContext | null | undefined, tri
 // missing marketplace, and never replaces lines already on screen (a Retry
 // may have filled them while the re-check was in flight).
 export function mergeRefreshedOrder(prev: OrderContext | null, next: OrderContext): OrderContext | null {
-  if (!prev || prev.trackingId !== next.trackingId || prev.items.length > 0) return prev;
+  if (!prev || prev.trackingId !== next.trackingId) return prev;
+  // Found to be a refused marketplace after all: the page must act on it.
+  if (next.scanBlock && !next.scanBlock.guessed) return next;
+  if (prev.items.length > 0) return prev;
   if (next.items.length > 0) return next;
   if (!prev.marketplace && next.marketplace) {
     return { ...prev, marketplace: next.marketplace, channel: next.channel, isMeesho: next.isMeesho };

@@ -144,8 +144,44 @@ namespace Pvms.Station.Core
         public string ImageMatch; // "exact" | "style" | null
     }
 
+    // Flipkart and Myntra (Ethnic Junction and VB Export) parcels are packed in the
+    // separate Flipkart VMS application. The server decides; the barcode's shape
+    // covers the moment it cannot answer. Same rule as client/src/utils/scanBlock.ts.
+    public sealed class ScanBlock
+    {
+        public const string Message = "Scanning Not Allowed: Flipkart and Myntra (EJ & VB) orders must be scanned using the Flipkart VMS application.";
+        public string Marketplace;
+        public string Account;
+        public string Text = Message;
+        public bool Guessed; // shape only: enough to refuse a scan, never to drop a recording
+
+        private static readonly Regex Flipkart = new Regex("^(FMP[A-Z0-9]{6,}|OD[0-9]{18})$");
+        private static readonly Regex Myntra = new Regex("^MY[SE][A-Z0-9]{6,}$");
+
+        public static ScanBlock FromShape(string code)
+        {
+            string value = code ?? "";
+            string marketplace = Flipkart.IsMatch(value) ? "Flipkart" : Myntra.IsMatch(value) ? "Myntra" : null;
+            return marketplace == null ? null : new ScanBlock { Marketplace = marketplace, Guessed = true };
+        }
+
+        public static ScanBlock FromApi(IDictionary<string, object> raw)
+        {
+            string marketplace = raw == null ? null : Json.Text(raw, "marketplace");
+            if (marketplace == null) return null;
+            return new ScanBlock { Marketplace = marketplace, Account = Json.Text(raw, "account"), Text = Json.Text(raw, "message") ?? Message };
+        }
+
+        /// <summary>An upload the server refused for this rule: trying again cannot help.</summary>
+        public static bool IsRefusedUpload(string error)
+        {
+            return error != null && (error.Contains("Scanning Not Allowed") || error.Contains("scan_blocked"));
+        }
+    }
+
     public sealed class OrderContext
     {
+        public ScanBlock Block; // set when this parcel must not be recorded here
         public string TrackingId;
         public string OrderId;
         public string Marketplace;
@@ -163,7 +199,7 @@ namespace Pvms.Station.Core
 
         public static OrderContext Unanswered(string trackingId)
         {
-            return new OrderContext { TrackingId = trackingId, ScannedTrackingId = trackingId };
+            return new OrderContext { TrackingId = trackingId, ScannedTrackingId = trackingId, Block = ScanBlock.FromShape(trackingId) };
         }
 
         public static OrderContext FromApi(IDictionary<string, object> data, string trackingId)
@@ -183,6 +219,7 @@ namespace Pvms.Station.Core
             string kind = Json.Text(data, "matchKind");
             ctx.MatchKind = kind == "exact" || kind == "prefix" || kind == "suffix" || kind == "ambiguous" || kind == "none" ? kind : null;
             ctx.Candidates = Json.List(data, "candidates").OfType<string>().ToList();
+            ctx.Block = data.ContainsKey("scanBlock") ? ScanBlock.FromApi(Json.Map(data, "scanBlock")) : ScanBlock.FromShape(trackingId);
             bool? meesho = Json.Bool(data, "isMeesho");
             ctx.IsMeesho = meesho ?? (IsMeeshoText(ctx.Marketplace) || IsMeeshoText(ctx.Channel));
             foreach (var raw in Json.List(data, "items").OfType<IDictionary<string, object>>())
@@ -236,7 +273,9 @@ namespace Pvms.Station.Core
         // replaces lines already on screen.
         public static OrderContext MergeRefreshed(OrderContext previous, OrderContext next)
         {
-            if (previous == null || previous.TrackingId != next.TrackingId || previous.Items.Count > 0) return previous;
+            if (previous == null || previous.TrackingId != next.TrackingId) return previous;
+            if (next.Block != null && !next.Block.Guessed) return next; // the server says it is a refused marketplace after all
+            if (previous.Items.Count > 0) return previous;
             if (next.Items.Count > 0) return next;
             if (previous.Marketplace == null && next.Marketplace != null)
             {

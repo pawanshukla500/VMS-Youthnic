@@ -332,6 +332,7 @@ namespace Pvms.Station.Core
 
             result = Get("/api/order-mappings/resolve" + query, 3000);
             var mapping = result.Ok ? Json.Map(result.Body, "mapping") : null;
+            if (result.Ok && result.Body.ContainsKey("scanBlock")) fallback.Block = ScanBlock.FromApi(Json.Map(result.Body, "scanBlock"));
             if (mapping == null) return fallback;
             fallback.OrderId = Json.Text(mapping, "order_id");
             fallback.Marketplace = Json.Text(mapping, "marketplace");
