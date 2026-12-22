@@ -92,7 +92,7 @@ export default function DesktopAppMenu({ onDone }: { onDone: () => void }) {
         <span className="hidden md:inline">Desktop App</span>
       </button>
       {open && (
-        <div className="absolute right-0 top-full z-30 mt-1 w-72 rounded-xl border border-border-subtle bg-surface-card p-1.5 shadow-lg">
+        <div className="absolute right-0 top-full z-30 mt-1 w-72 max-w-[calc(100vw-7rem)] rounded-xl border border-border-subtle bg-surface-card p-1.5 shadow-lg">
           {!info && <p className="px-3 py-2 font-body-sm text-body-sm text-on-surface-variant">Checking versions…</p>}
           {info && !info.station && !info.available && (
             <p className="px-3 py-2 font-body-sm text-body-sm text-on-surface-variant">No installer is published yet.</p>
