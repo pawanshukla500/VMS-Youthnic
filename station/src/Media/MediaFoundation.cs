@@ -47,6 +47,76 @@ namespace Pvms.Station.Media
         [DllImport("mfreadwrite.dll", PreserveSig = false, CharSet = CharSet.Unicode)]
         public static extern void MFCreateSinkWriterFromURL([MarshalAs(UnmanagedType.LPWStr)] string url, IntPtr byteStream, IMFAttributes attributes, out IMFSinkWriter writer);
 
+        public static readonly Guid CategoryVideoEncoder = new Guid("f79eac7d-e545-4387-bdee-d647d7bde42a");
+        public static readonly Guid HardwareUrl = new Guid("2fb866ac-b078-4942-ab6c-003d05cda674");
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct TypeInfo
+        {
+            public Guid Major;
+            public Guid Subtype;
+        }
+
+        [DllImport("mfplat.dll")]
+        private static extern int MFTEnumEx(Guid category, uint flags, IntPtr inputType, ref TypeInfo outputType, out IntPtr activates, out int count);
+
+        private static bool? hardwareEncoder;
+
+        /// <summary>True when this PC has a hardware H.264 encoder.</summary>
+        public static bool HasHardwareH264()
+        {
+            lock (StartGate)
+            {
+                if (hardwareEncoder.HasValue) return hardwareEncoder.Value;
+                hardwareEncoder = false;
+                try
+                {
+                    var output = new TypeInfo { Major = Video, Subtype = H264 };
+                    IntPtr array;
+                    int count;
+                    // Hardware only, best first.
+                    if (MFTEnumEx(CategoryVideoEncoder, 0x04 | 0x40, IntPtr.Zero, ref output, out array, out count) == 0)
+                    {
+                        for (int i = 0; i < count; i++) Marshal.Release(Marshal.ReadIntPtr(array, i * IntPtr.Size));
+                        if (array != IntPtr.Zero) Marshal.FreeCoTaskMem(array);
+                        hardwareEncoder = count > 0;
+                    }
+                }
+                catch (DllNotFoundException) { }
+                catch (EntryPointNotFoundException) { }
+                return hardwareEncoder.Value;
+            }
+        }
+
+        /// <summary>Whether the sink writer really put a hardware encoder on the stream.</summary>
+        public static bool UsesHardware(IMFSinkWriter writer, int stream)
+        {
+            var extended = writer as IMFSinkWriterEx;
+            if (extended == null) return false;
+            for (int index = 0; index < 8; index++)
+            {
+                Guid category;
+                IntPtr pointer;
+                if (extended.GetTransformForStream(stream, index, out category, out pointer) != 0) return false;
+                if (pointer == IntPtr.Zero) continue;
+                var transform = (IMFTransform)Marshal.GetObjectForIUnknown(pointer);
+                Marshal.Release(pointer);
+                try
+                {
+                    IMFAttributes attributes;
+                    if (category != CategoryVideoEncoder || transform.GetAttributes(out attributes) != 0) continue;
+                    Guid key = HardwareUrl;
+                    string url;
+                    int length;
+                    bool hardware = attributes.GetAllocatedString(ref key, out url, out length) == 0;
+                    Release(attributes);
+                    return hardware;
+                }
+                finally { Release(transform); }
+            }
+            return false;
+        }
+
         private static readonly object StartGate = new object();
         private static bool started;
 
@@ -171,5 +241,21 @@ namespace Pvms.Station.Media
         void SendStreamTick(); void PlaceMarker(); void NotifyEndOfSegment(); void Flush();
         void DoFinalize();
         void GetServiceForStream(); void GetStatistics();
+    }
+
+    // IMFSinkWriter's methods come first in the table, then the one used here.
+    [ComImport, Guid("588d72ab-5bc1-496a-8714-b70617141b25"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IMFSinkWriterEx
+    {
+        void AddStream(); void SetInputMediaType(); void BeginWriting(); void WriteSample(); void SendStreamTick(); void PlaceMarker();
+        void NotifyEndOfSegment(); void Flush(); void DoFinalize(); void GetServiceForStream(); void GetStatistics();
+        [PreserveSig] int GetTransformForStream(int stream, int transformIndex, out Guid category, out IntPtr transform);
+    }
+
+    [ComImport, Guid("bf94c121-5b05-4e6f-8000-ba598961414d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    internal interface IMFTransform
+    {
+        void GetStreamLimits(); void GetStreamCount(); void GetStreamIDs(); void GetInputStreamInfo(); void GetOutputStreamInfo();
+        [PreserveSig] int GetAttributes(out IMFAttributes attributes);
     }
 }

@@ -57,14 +57,16 @@ namespace Pvms.Station.Media
     public sealed class MfCamera : Camera
     {
         private readonly string preferred;
+        private readonly VideoProfile profile;
         private Thread thread;
         private volatile bool stopping;
         private readonly ManualResetEventSlim opened = new ManualResetEventSlim();
         private string openError;
 
-        public MfCamera(string preferredName)
+        public MfCamera(string preferredName, VideoProfile wanted)
         {
             preferred = preferredName;
+            profile = wanted;
         }
 
         public static List<string> Devices()
@@ -176,10 +178,8 @@ namespace Pvms.Station.Media
             try { Mf.MFCreateSourceReaderFromMediaSource(source, options, out reader); }
             finally { Marshal.Release(source); Mf.Release(options); }
 
-            // Best mode: largest picture up to 1080p that keeps 30 fps.
-            int bestIndex = -1;
-            long bestScore = long.MinValue;
-            int width = 0, height = 0, rateN = 30, rateD = 1;
+            var modes = new List<CameraMode>();
+            var rates = new Dictionary<int, long>();
             for (int index = 0; ; index++)
             {
                 IMFAttributes type;
@@ -188,21 +188,16 @@ namespace Pvms.Station.Media
                 Guid sizeKey = Mf.FrameSize, rateKey = Mf.FrameRate;
                 if (type.GetUINT64(ref sizeKey, out size) == 0 && type.GetUINT64(ref rateKey, out rate) == 0)
                 {
-                    int w = (int)(size >> 32), h = (int)size;
                     int n = (int)(rate >> 32), d = Math.Max(1, (int)rate);
-                    double fps = (double)n / d;
-                    long score = (w <= 1920 && h <= 1080 ? 1000000000L : 0) + (fps >= 23 ? 500000000L : 0)
-                        + (w <= 1920 && h <= 1080 ? (long)w * h : -(long)w * h / 10) * 100 - (long)(Math.Abs(fps - 30) * 10);
-                    if (score > bestScore)
-                    {
-                        bestScore = score;
-                        bestIndex = index;
-                        width = w; height = h; rateN = n; rateD = d;
-                    }
+                    modes.Add(new CameraMode { Index = index, Width = (int)(size >> 32), Height = (int)size, Fps = (double)n / d });
+                    rates[index] = rate;
                 }
                 Mf.Release(type);
             }
-            if (bestIndex < 0) throw new InvalidOperationException("The camera offers no usable video mode.");
+            CameraMode mode = VideoProfiles.PickMode(modes, profile);
+            if (mode == null) throw new InvalidOperationException("The camera offers no usable video mode.");
+            int bestIndex = mode.Index, width = mode.Width, height = mode.Height;
+            int rateN = (int)(rates[bestIndex] >> 32), rateD = Math.Max(1, (int)rates[bestIndex]);
 
             IMFAttributes native;
             Marshal.ThrowExceptionForHR(reader.GetNativeMediaType(Mf.FirstVideoStream, bestIndex, out native));
@@ -279,27 +274,29 @@ namespace Pvms.Station.Media
         }
     }
 
-    // A generated moving picture at 1080p30, for automated tests on PCs where
-    // the real camera must not be used.
+    // A generated moving picture at 30 fps, for automated tests on PCs where the
+    // real camera must not be used. It offers whatever size the profile asks for.
     public sealed class SyntheticCamera : Camera
     {
         private Thread thread;
         private volatile bool stopping;
         private volatile bool unplug;
+        private volatile bool freeze;
 
-        public SyntheticCamera()
+        public SyntheticCamera(int width = 1920, int height = 1080)
         {
             Name = "Test pattern";
-            Width = 1920;
-            Height = 1080;
+            Width = width;
+            Height = height;
             Fps = 30;
         }
-
         public void Unplug() { unplug = true; }
+        /// <summary>Stops delivering frames without reporting anything, like a hung USB camera.</summary>
+        public void Freeze() { freeze = true; }
 
         public override void Start()
         {
-            thread = new Thread(Run) { IsBackground = true, Name = "camera" };
+            thread = new Thread(Run) { IsBackground = true, Name = "camera", Priority = ThreadPriority.AboveNormal };
             thread.Start();
         }
 
@@ -319,12 +316,13 @@ namespace Pvms.Station.Media
             for (long number = 0; !stopping; number++)
             {
                 if (unplug) { Fail("The camera was disconnected. Plug it back in and press Restart camera."); return; }
+                while (freeze && !stopping) Thread.Sleep(20);
                 long due = number * 1000 / Fps;
                 int wait = (int)(due - clock.ElapsedMilliseconds);
                 if (wait > 0) Thread.Sleep(wait);
                 for (int y = 0; y < Height; y++) Buffer.BlockCopy(background, 0, frame.Data, y * Width, Width);
                 int left = (int)(number * 12 % (Width - 200));
-                for (int y = 500; y < 700; y++)
+                for (int y = Height / 2; y < Height / 2 + 200; y++)
                     for (int x = left; x < left + 200; x++) frame.Data[y * Width + x] = 235;
                 frame.Time = clock.Elapsed.Ticks;
                 Raise(frame);

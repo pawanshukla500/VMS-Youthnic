@@ -84,6 +84,8 @@ export async function registerIntegrationApi(app: FastifyInstance, options: Opti
       }
       reply.header('X-RateLimit-Limit', String(admitted.rows[0].rate_limit));
       reply.header('X-RateLimit-Remaining', String(Math.max(0, admitted.rows[0].rate_limit - admitted.rows[0].window_count)));
+      // Any valid key may read the description of the API.
+      if (req.routeOptions.url === '/api/v1/openapi.json') return;
       const endpoint = INTEGRATION_ENDPOINTS.find(e => `/api/v1${e.path.replace('{id}', ':id').replace('{trackingId}', ':trackingId')}` === req.routeOptions.url);
       if (!endpoint || !principal.permissions.includes(endpoint.permission)) {
         return fail(reply, 403, 'FORBIDDEN', 'This key does not allow this endpoint', req);
@@ -124,6 +126,7 @@ export async function registerIntegrationApi(app: FastifyInstance, options: Opti
       }
       return { q, values, where: ` WHERE ${where.join(' AND ')}` };
     }
+    api.get('/api/v1/openapi.json', { schema: { querystring: querySchema() } }, async () => integrationOpenApi());
     api.get('/api/v1/videos', { schema: { querystring: querySchema(videoSearchProperties) } }, async (req: Request) => {
       const { q, values, where } = filters(req, 'rs', true);
       values.push((q.limit ?? 25) + 1, q.offset ?? 0);

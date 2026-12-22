@@ -6,6 +6,7 @@
 // uploaded still arrives: it is its own queue entry.
 import { initDB, getPendingRecordings, getActiveRecordings, type PackingEvidence } from './videoQueue';
 import { buildWatermarkLines, drawWatermark, formatWatermarkTime } from './watermarkOverlay';
+import { toServerTime } from './serverClock';
 import { filterOwnedUploadRecords } from './uploadOwnership';
 import { fetchWithTimeout } from './uploadTimeout';
 
@@ -35,7 +36,8 @@ function baseEntry(session: EvidenceSession, at: number) {
     recordingId: session.recordingId,
     packerId: session.packerId,
     organizationId: session.organizationId,
-    at,
+    // Stored in server time like the video's stamp; the offset is a plain difference.
+    at: toServerTime(at),
     offsetMs: Math.max(0, at - session.startedAt),
     attempts: 0,
   };
@@ -76,7 +78,7 @@ export async function capturePhoto(
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) return null;
   ctx.drawImage(video, 0, 0, width, height);
-  const lines = buildWatermarkLines({ ...tag, stationName: tag.stationName ?? null, time: formatWatermarkTime(new Date()) });
+  const lines = buildWatermarkLines({ ...tag, stationName: tag.stationName ?? null, time: formatWatermarkTime(new Date(toServerTime(Date.now()))) });
   drawWatermark(ctx, width, lines, { label: 'Inter, sans-serif', mono: '"JetBrains Mono", monospace' });
   return new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
 }
@@ -165,7 +167,7 @@ export async function flushPackingEvidence(
     if (status === 401 || status === 403) return 'auth';
     const sent = status >= 200 && status < 300;
     const rejected = PERMANENT_STATUSES.has(status);
-    const orphaned = code === 'recording_not_found' && now() - first.at > ORPHAN_AFTER_MS;
+    const orphaned = code === 'recording_not_found' && toServerTime(now()) - first.at > ORPHAN_AFTER_MS;
     for (const entry of batch) {
       if (sent || rejected || orphaned) {
         await db.delete('packing_evidence', entry.id);

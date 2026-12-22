@@ -6,6 +6,7 @@
 
 export interface StoredObjectMetadata {
   size?: string | number;
+  md5Hash?: string;
   metadata?: Record<string, unknown> | null;
 }
 
@@ -26,6 +27,8 @@ export async function verifyUploadedObject(input: {
   recordingId: string;
   sizeBytes: number;
   uploaderUid: string | null | undefined;
+  /** Base64 MD5 of the station's file, from apps that send it. */
+  md5?: string | null;
   getMetadata: () => Promise<StoredObjectMetadata | null>;
 }): Promise<UploadObjectCheck> {
   if (!storagePathMatchesRecording(input.storagePath, input.recordingId)) {
@@ -42,6 +45,9 @@ export async function verifyUploadedObject(input: {
   if (!meta) return { ok: false, status: 409, error: 'Uploaded video was not found in storage; upload it again' };
   if (Number(meta.size) !== input.sizeBytes) {
     return { ok: false, status: 409, error: 'Stored video size does not match this recording; upload it again' };
+  }
+  if (input.md5 && meta.md5Hash && meta.md5Hash !== input.md5) {
+    return { ok: false, status: 409, error: 'Stored video is damaged; upload it again' };
   }
   const custom = meta.metadata || {};
   if (custom.recordingSessionId !== input.recordingId) {

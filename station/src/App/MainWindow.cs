@@ -52,6 +52,8 @@ namespace Pvms.Station.App
         private long previewAt;
         private DateTime nextProfileRefresh = DateTime.UtcNow;
         private bool signingIn;
+        public TrustedClock Clock;
+        public Func<bool> Watched;
 
         public MainWindow(StationController controller, Store store, Api api, Auth auth, AppConfig config, SyncEngine sync, ImageCache images, string dataDirectory)
         {
@@ -85,6 +87,9 @@ namespace Pvms.Station.App
             Click("ReportButton", ReportIssue);
             var cameraList = Find<ComboBox>("CameraList");
             cameraList.DropDownClosed += (s, e) => CameraChosen(cameraList.SelectedItem as string);
+            var qualityList = Find<ComboBox>("QualityList");
+            qualityList.ItemsSource = new[] { "Auto" }.Concat(VideoProfiles.Ladder.Select(p => p.Name)).ToList();
+            qualityList.DropDownClosed += (s, e) => QualityChosen(qualityList.SelectedItem as string);
             var multi = Find<Grid>("MultiOverlay");
             multi.MouseLeftButtonUp += (s, e) => CloseMulti();
             // Pause while the packer points at it — a mouse left resting there does not count.
@@ -259,6 +264,23 @@ namespace Pvms.Station.App
             AtomicFile.WriteText(System.IO.Path.Combine(dataDirectory, "camera.txt"), name);
             controller.CloseCamera();
             await OpenCamera();
+        }
+
+        private async void QualityChosen(string name)
+        {
+            FocusScan();
+            string choice = name == null || name == "Auto" ? "auto" : name;
+            if (controller.Quality.Choice == choice) return;
+            if (controller.Active != null) { ShowToast("Press Stop before changing the video quality.", true); ShowQuality(); return; }
+            controller.Quality.Choice = choice;
+            await controller.ApplyQuality();
+            FocusScan();
+        }
+
+        private void ShowQuality()
+        {
+            var list = Find<ComboBox>("QualityList");
+            if (!list.IsDropDownOpen) list.SelectedItem = controller.Quality.Choice == "auto" ? "Auto" : controller.Quality.Choice;
         }
 
         // Camera thread: a small copy, 15 times a second, dropped when the screen is busy.
@@ -457,6 +479,9 @@ namespace Pvms.Station.App
                     + (fps == 0 ? "" : " " + fps + " fps") + (slow ? " (slow camera)" : ""));
             }
             else Status("Camera", "#EF4444", "Camera not ready");
+            ShowQuality();
+            Find<Border>("LiveBadge").Visibility = Watched != null && Watched() ? Visibility.Visible : Visibility.Collapsed;
+            Find<TextBlock>("ClockText").Text = Clock == null ? "" : TrustedClock.Stamp(Clock.NowIst()) + (Clock.Verified ? "" : " · PC time");
             var cameraMessage = Find<StackPanel>("CameraMessage");
             cameraMessage.Visibility = controller.CameraReady ? Visibility.Collapsed : Visibility.Visible;
             Find<TextBlock>("CameraMessageText").Text = controller.CameraStarting ? "Starting the camera…" : controller.CameraError ?? "The camera is off.";
@@ -498,7 +523,7 @@ namespace Pvms.Station.App
             badge.Visibility = Visibility.Visible;
             Find<TextBlock>("RecText").Text = "● REC " + Time.ShortClock(elapsed);
             Find<TextBlock>("SessionText").Text = active.Record.TrackingId;
-            Find<TextBlock>("SessionDetail").Text = "Started " + Time.FromMs(active.StartedAtMs).ToLocalTime().ToString("HH:mm:ss")
+            Find<TextBlock>("SessionDetail").Text = "Started " + TrustedClock.ToIst(active.Record.Timestamp).ToString("HH:mm:ss")
                 + " · " + active.Record.Width + "×" + active.Record.Height + " @ " + active.Record.Fps;
             bar.Value = Math.Min(1, (now - active.StartedAtMs) / 1000.0 / Math.Max(1, active.LimitSeconds));
             bar.Foreground = Brush(left <= 10 ? "#EF4444" : "#003D9B");

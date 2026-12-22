@@ -253,6 +253,8 @@ namespace Pvms.Station.Core
 
         /// <summary>False after a call got no answer; true again after any answer.</summary>
         public volatile bool Reachable = true;
+        /// <summary>Set from any answer that carries the server's time.</summary>
+        public TrustedClock Clock;
 
         public Api(AppConfig config, Auth auth)
         {
@@ -300,7 +302,14 @@ namespace Pvms.Station.Core
                 }
                 HttpRequestMessage request = build();
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                TrustedClock clock = Clock;
+                long sent = clock == null ? 0 : clock.MonoMs;
                 ApiResult result = Http.Send(request, timeoutMs);
+                if (clock != null && result.Ok)
+                {
+                    long? serverTime = Json.Long(result.Body, "serverTimeMs");
+                    if (serverTime.HasValue) clock.Sync(serverTime.Value, sent, clock.MonoMs);
+                }
                 Reachable = result.Status != 0 && result.Status != 502 && result.Status != 503 && result.Status != 504;
                 if (result.Status != 401 || attempt > 0) return result;
             }

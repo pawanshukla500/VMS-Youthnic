@@ -29,8 +29,12 @@ namespace Pvms.Station.App
         private static Store store;
         private static SyncEngine sync;
         private static Updater updater;
+        private static LiveMonitor monitor;
         private static Forms.NotifyIcon tray;
         private static bool quitting;
+        private static bool restart;
+        private const int RenderThreadFailure = unchecked((int)0x88980406);
+        private const string SoftwareRender = "--software-render";
         private static DateTime lastActivity = DateTime.UtcNow;
 
         [STAThread]
@@ -59,7 +63,6 @@ namespace Pvms.Station.App
                 try
                 {
                     Run(options, data, show);
-                    return 0;
                 }
                 catch (Exception error)
                 {
@@ -69,6 +72,15 @@ namespace Pvms.Station.App
                     return 1;
                 }
             }
+            // Only after the single-instance lock is released, or the new one would just exit.
+            if (restart) Process.Start(System.Reflection.Assembly.GetExecutingAssembly().Location, RestartArguments(args));
+            return 0;
+        }
+
+        private static string RestartArguments(string[] args)
+        {
+            var kept = args.Where(a => a != "--hidden" && a != SoftwareRender).Select(a => a.StartsWith("--", StringComparison.Ordinal) ? a : "\"" + a + "\"");
+            return string.Join(" ", kept.Concat(new[] { SoftwareRender }));
         }
 
         private static string Option(IDictionary<string, string> options, string name)
@@ -83,32 +95,62 @@ namespace Pvms.Station.App
             var config = AppConfig.Load(Option(options, "config") ?? Path.Combine(folder, "config.json"));
             var auth = new Auth(config, data);
             var api = new Api(config, auth);
+            var clock = new TrustedClock(data);
+            api.Clock = clock;
             store = new Store(data);
             int recovered = store.RecoverInterrupted(id => false);
             sync = new SyncEngine(store, api, auth, new StorageUploader(config), data);
             updater = new Updater(config, data);
             bool synthetic = string.Equals(Option(options, "camera"), "synthetic", StringComparison.OrdinalIgnoreCase);
-            Func<string, Camera> camera = name => synthetic ? (Camera)new SyntheticCamera() : new MfCamera(name);
+            Func<string, VideoProfile, Camera> camera = (name, profile) =>
+                synthetic ? (Camera)new SyntheticCamera(profile.Width, profile.Height) : new MfCamera(name, profile);
+            bool hardware = Mf.HasHardwareH264();
+            long totalMb, availableMb;
+            SystemInfo.Memory(out totalMb, out availableMb);
+            int processors = Environment.ProcessorCount;
+#if TESTHOOKS
+            // Stands in for a weak PC: no hardware encoder, two processors, 4 GB.
+            if (options.ContainsKey("low-spec")) { hardware = false; processors = 2; totalMb = 4000; Recorder.ForceSoftware = true; }
+#endif
+            var quality = new QualityGovernor(data, Updater.Current.ToString(), hardware, processors, totalMb);
+            Log.Info("PC: " + processors + " processors, " + totalMb + " MB, " + (hardware ? "hardware" : "software")
+                + " H.264; records up to " + quality.Current.Name);
 
             // A packing PC records first: other programs on it must not cost frames.
             using (var self = Process.GetCurrentProcess()) self.PriorityClass = ProcessPriorityClass.AboveNormal;
-            // Drawing on the CPU keeps the graphics driver's buffers out of memory
-            // and behaves the same on the weak GPUs of packing-station PCs.
-            System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
+            // The window is drawn by the graphics chip (Windows falls back to the CPU on
+            // PCs without one). Drawing the live preview on the CPU took most of a core,
+            // which a two-core packing PC needs for recording.
+            // After a graphics failure the app restarts drawing on the CPU.
+            bool softwareRender = options.ContainsKey("software-render");
+            if (softwareRender) System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
             app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             Dispatcher dispatcher = app.Dispatcher;
             // Work started before app.Run() must still resume on this thread after an await.
             SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
-            controller = new StationController(store, api, new OrderCache(data), sync, camera, action => dispatcher.BeginInvoke(action));
+            controller = new StationController(store, api, new OrderCache(data), sync, camera, clock, quality, action => dispatcher.BeginInvoke(action));
             string preferred = Path.Combine(data, "camera.txt");
             if (File.Exists(preferred)) controller.PreferredCamera = File.ReadAllText(preferred).Trim();
             view = new MainWindow(controller, store, api, auth, config, sync, new ImageCache(data), data);
+            monitor = new LiveMonitor(controller, store, api, auth, config, clock, sync.Device, data, dispatcher);
+            view.Clock = clock;
+            view.Watched = () => monitor.Watched;
+            controller.Changed += monitor.Changed;
             controller.Changed += () => lastActivity = DateTime.UtcNow;
 
             app.DispatcherUnhandledException += (s, e) =>
             {
                 Log.Error("Unexpected error", e.Exception);
                 e.Handled = true; // a packing shift goes on; the log has the detail
+                // The thread that draws the window is gone (graphics driver reset, memory
+                // run out): only a new process brings the screen back.
+                var com = e.Exception as COMException;
+                if (com != null && com.ErrorCode == RenderThreadFailure && !softwareRender && !restart && !quitting)
+                {
+                    restart = true;
+                    Log.Warn("Restarting to recover the window");
+                    dispatcher.BeginInvoke(new Action(() => Quit(false)));
+                }
             };
             app.SessionEnding += (s, e) => Shutdown();
             view.Window.Closing += (s, e) =>
@@ -119,6 +161,7 @@ namespace Pvms.Station.App
             };
             Tray(data);
             sync.Start();
+            monitor.Start();
             if (recovered > 0) tray.ShowBalloonTip(5000, "PVMS Station", recovered + " interrupted recording(s) recovered and queued.", Forms.ToolTipIcon.Info);
 
             var listener = new Thread(() =>
@@ -138,7 +181,7 @@ namespace Pvms.Station.App
             if (!options.ContainsKey("hidden")) view.Window.Show();
             view.Begin();
 #if TESTHOOKS
-            if (Option(options, "test-port") != null) TestHooks.Start(int.Parse(Option(options, "test-port")), view, controller, store, dispatcher, Quit);
+            if (Option(options, "test-port") != null) TestHooks.Start(int.Parse(Option(options, "test-port")), view, controller, store, dispatcher, Quit, monitor);
 #endif
             app.Run();
             GC.KeepAlive(housekeeping);
@@ -203,9 +246,11 @@ namespace Pvms.Station.App
         {
             if (quitting) return;
             quitting = true;
+            controller.AbandonPendingRecording();
             controller.StopRecording(null);
             controller.WaitForSaves(8000);
             controller.CloseCamera();
+            monitor.Dispose();
             sync.Dispose();
             tray.Visible = false;
             tray.Dispose();

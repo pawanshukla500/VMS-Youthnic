@@ -328,7 +328,11 @@ function trayIconPath(): string {
 }
 
 function showWindow() {
-  if (!mainWindow) return;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    (mainWindow as BrowserWindow | null)?.show();
+    return;
+  }
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
@@ -383,8 +387,19 @@ async function quitSafely(installUpdate: boolean) {
   }
   log('info', 'app', installUpdate ? 'restarting to install update' : 'quit from tray');
   isQuitting = true;
-  if (installUpdate) autoUpdater.quitAndInstall(true, true);
+  if (installUpdate) installAndRestart();
   else app.quit();
+}
+
+function installAndRestart() {
+  autoUpdater.quitAndInstall(true, true);
+  // Still running: the installer did not start. Behave like a running app again.
+  setTimeout(() => {
+    isQuitting = false;
+    updateReady = false;
+    refreshTrayMenu();
+    log('warn', 'update', 'the update did not install; it is tried again at the next check');
+  }, 30_000);
 }
 
 function createWindow() {
@@ -510,7 +525,10 @@ function configureAutoLaunch() {
     const firstRun = !fs.existsSync(marker);
     // Older builds registered auto-start without --hidden. Re-register once,
     // but never switch it back on for someone who turned it off.
-    const upgrade = !firstRun && !fs.existsSync(hiddenMarker) && app.getLoginItemSettings().openAtLogin;
+    // The entry was registered under our own name, which openAtLogin does not see.
+    const current = app.getLoginItemSettings();
+    const upgrade = !firstRun && !fs.existsSync(hiddenMarker)
+      && (current.openAtLogin || Boolean(current.launchItems?.some((item) => item.name === 'PVMS Packing Station' && item.enabled)));
     if (firstRun || upgrade) {
       app.setLoginItemSettings({ openAtLogin: true, name: 'PVMS Packing Station', args: ['--hidden'] });
       fs.writeFileSync(marker, new Date().toISOString());
@@ -556,7 +574,7 @@ function setupAutoUpdater() {
       } catch {
         // Worst case the window shows after the restart.
       }
-      autoUpdater.quitAndInstall(true, true);
+      installAndRestart();
     }, 60_000);
   } catch (err) {
     log('warn', 'update', `auto-update disabled: ${errorText(err)}`);

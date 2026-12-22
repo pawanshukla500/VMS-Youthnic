@@ -16,6 +16,7 @@
 // Each recording gets its own session (startSession -> stop), so the next
 // parcel can start while the previous video is still being saved.
 import interFontUrl from '../assets/fonts/inter.woff2?url';
+import { getServerClockOffsetMs, toServerTime } from './serverClock';
 import {
   buildWatermarkLines,
   CompositorMode,
@@ -77,7 +78,7 @@ class OverlayCache {
   private size = { width: 0, height: 0 };
 
   stamp(ctx: CanvasRenderingContext2D, width: number, meta: WatermarkMeta) {
-    const lines = buildWatermarkLines({ ...meta, time: formatWatermarkTime(new Date()) });
+    const lines = buildWatermarkLines({ ...meta, time: formatWatermarkTime(new Date(toServerTime(Date.now()))) });
     const key = `${width}|${lines[0]}|${lines[1]}`;
     if (key !== this.key) {
       if (this.canvas.width !== width) {
@@ -147,6 +148,8 @@ export class CanvasWatermarker {
 
   public async startSession(): Promise<WatermarkSession> {
     if (this.disposed) throw new Error('Recorder was shut down');
+    this.meta = { ...this.meta, clockOffsetMs: getServerClockOffsetMs() };
+    this.postMeta();
     let session: WatermarkSession;
     if (supportsWorkerCompositor() && this.workerFailures < WORKER_FAILURES_BEFORE_FALLBACK) {
       try {

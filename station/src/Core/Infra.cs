@@ -87,6 +87,8 @@ namespace Pvms.Station.Core
         private const long MaxBytes = 5 * 1024 * 1024;
         private static readonly object Gate = new object();
         private static string path;
+        /// <summary>Each redacted line, for the admin's device log.</summary>
+        public static event Action<string, string> Written;
 
         private static readonly Regex Secrets = new Regex(
             "(Bearer\\s+|Firebase\\s+)[A-Za-z0-9._~+/=-]{12,}|((?:token|key|password|signature|x-goog-signature|upload_id|idToken|refreshToken)[\"']?\\s*[=:]\\s*[\"']?)[^&\\s\"',}]+",
@@ -113,8 +115,10 @@ namespace Pvms.Station.Core
         private static void Write(string level, string message)
         {
             if (path == null) return;
-            string line = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) + " " + level + " "
-                + Redact(message).Replace("\r", "").Replace("\n", " | ") + Environment.NewLine;
+            string text = Redact(message).Replace("\r", "").Replace("\n", " | ");
+            var listener = Written;
+            if (listener != null) listener(level.Trim(), text);
+            string line = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) + " " + level + " " + text + Environment.NewLine;
             lock (Gate)
             {
                 try

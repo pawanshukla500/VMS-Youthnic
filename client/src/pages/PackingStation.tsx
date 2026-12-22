@@ -5,9 +5,11 @@ import { acquireUploadWorker, releaseUploadWorker } from '../utils/uploadWorkerH
 import { isDesktopApp } from '../utils/desktop';
 import { requestDesktopDownloadTicket, desktopDownloadFileUrl } from '../utils/desktopDownload';
 import { mirrorRecordingToDisk, pruneDesktopMirror, reconcileDesktopMirror, setDesktopUploadActive } from '../utils/desktopMirror';
+import { isTerminalUploadFailure } from '../utils/uploadQueueView';
 import { useAuth } from '../context/AuthContext';
 import { runHealthCheck, HealthCheckResult, getSupportedMp4MimeType } from '../utils/healthCheck';
 import { CanvasWatermarker, WatermarkSession } from '../utils/canvasWatermarker';
+import { toServerTime } from '../utils/serverClock';
 import { describeRecordingStats, isLaggyRecording, RecordingStats } from '../utils/watermarkOverlay';
 import { getApiBaseUrl } from '../utils/apiBase';
 import { filterOwnedUploadRecords, getUploadIdentityScopeKey, isUploadScopeCurrent } from '../utils/uploadOwnership';
@@ -208,6 +210,9 @@ export default function PackingStation() {
   const uploadQueueScopeMatches = isUploadScopeCurrent(uploadQueueSnapshot.scopeKey, uploadIdentityScopeKey);
   const pendingCount = uploadQueueScopeMatches ? uploadQueueSnapshot.pendingCount : 0;
   const allRecordings = uploadQueueScopeMatches ? uploadQueueSnapshot.recordings : [];
+  // Uploads that gave up are shown in the queue but must not hold back updates.
+  const hasUploadWork = pendingCount > 0
+    && allRecordings.some((row: any) => row.status !== 'completed' && !isTerminalUploadFailure(row));
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [health, setHealth] = useState<HealthCheckResult | null>(null);
   const [cameraStatus, setCameraStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -562,7 +567,7 @@ export default function PackingStation() {
               orderId: record.orderId,
               marketplace: record.marketplace,
               blob,
-              timestamp: record.startTimestamp,
+              timestamp: toServerTime(record.startTimestamp),
               duration
             });
             // Desktop app: mirror the recovered video to local disk as well.
@@ -574,7 +579,7 @@ export default function PackingStation() {
               organizationId: record.organizationId,
               orderId: record.orderId ?? null,
               marketplace: record.marketplace ?? null,
-              timestamp: record.startTimestamp,
+              timestamp: toServerTime(record.startTimestamp),
               duration,
               mimeType: record.mimeType || 'video/mp4',
             });
@@ -643,8 +648,10 @@ export default function PackingStation() {
   // Desktop app: hold OS sleep (with heartbeat) while recording or while
   // uploads are pending, so background uploading is never suspended.
   useEffect(() => {
-    setDesktopUploadActive(isRecording || pendingCount > 0);
-  }, [isRecording, pendingCount]);
+    setDesktopUploadActive(isRecording || hasUploadWork);
+  }, [isRecording, hasUploadWork]);
+  // Leaving the page releases its hold; the upload manager reports the backlog.
+  useEffect(() => () => setDesktopUploadActive(false), []);
 
   const formatDuration = formatClock;
 
@@ -947,7 +954,7 @@ export default function PackingStation() {
             recordingStats: stats || undefined,
             scannedTrackingId: options?.scannedTrackingId || newTrackingId || 'UNKNOWN',
             blob,
-            timestamp: captureStartedAt,
+            timestamp: toServerTime(captureStartedAt),
             duration: finishedDuration
           });
           // Desktop app: every finished video is ALSO saved to local disk, so
@@ -961,7 +968,7 @@ export default function PackingStation() {
             organizationId: resolvedOrgId,
             orderId: resolvedOrderId ?? null,
             marketplace: resolvedMarketplace ?? null,
-            timestamp: captureStartedAt,
+            timestamp: toServerTime(captureStartedAt),
             duration: finishedDuration,
             mimeType,
           });

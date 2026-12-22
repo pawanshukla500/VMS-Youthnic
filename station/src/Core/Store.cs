@@ -39,6 +39,11 @@ namespace Pvms.Station.Core
         public long SizeBytes;
         public string Error;
         public string LastRetryCommandId;
+        public long EndedAt;          // ms, server time
+        public string StationName;
+        public bool TimeVerified;     // timestamp came from the server's clock
+        public string Md5;            // base64, checked by the server after upload
+        public List<Dictionary<string, object>> Items; // SKU lines in the parcel
     }
 
     public sealed class Evidence
@@ -210,7 +215,10 @@ namespace Pvms.Station.Core
                 var file = new FileInfo(path);
                 if (file.Exists && Mp4.HasFragment(path))
                 {
-                    long seconds = (long)(file.LastWriteTimeUtc - Time.FromMs(recording.Timestamp)).TotalSeconds;
+                    // A crash can leave half a fragment at the end: cut it off.
+                    Mp4.Trim(path);
+                    file.Refresh();
+                    long seconds = (long)(file.LastWriteTimeUtc - file.CreationTimeUtc).TotalSeconds;
                     recording.Duration = (int)Math.Max(1, Math.Min(seconds, Limits.MaxLimitSeconds));
                     recording.SizeBytes = file.Length;
                     recording.Status = "pending";
@@ -277,11 +285,31 @@ namespace Pvms.Station.Core
         /// <summary>True when the file holds at least one complete movie fragment.</summary>
         public static bool HasFragment(string path)
         {
+            return CompleteLength(path) > 0;
+        }
+
+        /// <summary>Cuts off whatever follows the last complete fragment.</summary>
+        public static void Trim(string path)
+        {
+            long length = CompleteLength(path);
+            if (length <= 0) return;
+            DateTime written = File.GetLastWriteTimeUtc(path);
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Write))
+            {
+                if (stream.Length == length) return;
+                stream.SetLength(length);
+            }
+            File.SetLastWriteTimeUtc(path, written);
+        }
+
+        // End of the last movie fragment (moof + mdat) that is wholly in the file.
+        private static long CompleteLength(string path)
+        {
             using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             {
                 var header = new byte[16];
                 bool moof = false;
-                long position = 0;
+                long position = 0, complete = 0;
                 while (position + 8 <= stream.Length)
                 {
                     stream.Position = position;
@@ -294,11 +322,11 @@ namespace Pvms.Station.Core
                         for (int i = 8; i < 16; i++) size = (size << 8) | header[i];
                     }
                     if (size < 8 || position + size > stream.Length) break;
-                    if (type == "moof") moof = true;
-                    if (type == "mdat" && moof) return true;
                     position += size;
+                    if (type == "moof") moof = true;
+                    else if (type == "mdat" && moof) { complete = position; moof = false; }
                 }
-                return false;
+                return complete;
             }
         }
     }

@@ -20,7 +20,7 @@ namespace Pvms.Station.App
 {
     internal static class TestHooks
     {
-        public static void Start(int port, MainWindow view, StationController controller, Store store, Dispatcher dispatcher, Action<bool> quit)
+        public static void Start(int port, MainWindow view, StationController controller, Store store, Dispatcher dispatcher, Action<bool> quit, LiveMonitor monitor)
         {
             var listener = new HttpListener();
             listener.Prefixes.Add("http://localhost:" + port + "/");
@@ -39,7 +39,14 @@ namespace Pvms.Station.App
                         var body = Json.Parse(new StreamReader(context.Request.InputStream, Encoding.UTF8).ReadToEnd());
                         string action = context.Request.Url.AbsolutePath.Trim('/');
                         exit = action == "quit";
-                        reply = dispatcher.Invoke(new Func<object>(() => Do(action, body, view, controller, store)));
+                        reply = dispatcher.Invoke(new Func<object>(() =>
+                        {
+                            var state = (Dictionary<string, object>)Do(action, body, view, controller, store);
+                            state["watched"] = monitor.Watched;
+                            state["quality"] = controller.Quality.Current.Name;
+                            state["cameraSize"] = controller.Camera == null ? null : controller.Camera.Width + "x" + controller.Camera.Height + "@" + controller.Camera.MeasuredFps;
+                            return state;
+                        }));
                     }
                     catch (Exception error) { reply = new Dictionary<string, object> { { "error", error.ToString() } }; }
                     byte[] bytes = Encoding.UTF8.GetBytes(Json.Write(reply));
@@ -79,11 +86,20 @@ namespace Pvms.Station.App
                 case "key":
                     Press(view.ScanBox, (Key)Enum.Parse(typeof(Key), Json.Text(body, "key")));
                     break;
+                case "quality":
+                    controller.Quality.Choice = Json.Text(body, "choice");
+                    var applying = controller.ApplyQuality();
+                    break;
                 case "tick": controller.ToggleItem((int)(Json.Long(body, "line") ?? 0)); break;
                 case "photo": controller.TakePhoto(); break;
                 case "stop": var stopping = controller.FinishParcel(); break;
                 case "close": window.Close(); break;
                 case "unplug": ((Pvms.Station.Media.SyntheticCamera)controller.Camera).Unplug(); break;
+                case "freeze": ((Pvms.Station.Media.SyntheticCamera)controller.Camera).Freeze(); break;
+                case "renderFailure":
+                    window.Dispatcher.BeginInvoke(new Action(() => { throw new System.Runtime.InteropServices.COMException("test", unchecked((int)0x88980406)); }));
+                    break;
+                case "gc": GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); break;
                 case "restartCamera": var restarting = controller.RestartCamera(); break;
                 case "chooseCamera":
                     controller.PreferredCamera = Json.Text(body, "name");
@@ -124,6 +140,7 @@ namespace Pvms.Station.App
                 { "station", text("StationText") }, { "network", text("NetworkText") }, { "camera", text("CameraText") }, { "uploads", text("UploadText") },
                 { "session", text("SessionText") }, { "limit", text("LimitText") },
                 { "wrongScan", shown("WrongScan") ? text("WrongReason") : null },
+                { "managedMb", GC.GetTotalMemory(false) / 1048576 },
                 { "confirm", shown("ConfirmOverlay") ? text("ConfirmTitle") : null },
                 { "multi", shown("MultiOverlay") ? text("MultiTitle") : null },
                 { "toast", shown("Toast") ? text("ToastText") : null },

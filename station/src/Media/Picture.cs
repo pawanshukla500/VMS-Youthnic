@@ -8,36 +8,47 @@ using System.Drawing.Text;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using Pvms.Station.Core;
 
 namespace Pvms.Station.Media
 {
-    // Line 1: station code and tracking id. Line 2: station name and time.
-    // Rendered once a second, then blended into each frame's luma.
+    // Line 1: date and time (IST). Line 2: station and tracking id. Rendered
+    // once a second, then blended into each frame's luma.
     public sealed class Watermark
     {
-        private readonly string stationCode;
-        private readonly string stationName;
+        private readonly string station;
         private readonly string trackingId;
+        private readonly TrustedClock clock;
         private long second = -1;
         private byte[] alpha;
         private byte[] luma;
-        private int width, height, left, top;
+        private int width, height, left, top, renderedFor;
 
-        public Watermark(string stationCode, string stationName, string trackingId)
+        public Watermark(TrustedClock clock, string stationCode, string stationName, string trackingId)
         {
-            this.stationCode = stationCode;
-            this.stationName = string.IsNullOrWhiteSpace(stationName) ? stationCode : stationName.Trim();
+            this.clock = clock;
+            string code = string.IsNullOrWhiteSpace(stationCode) ? "UNKNOWN" : stationCode.Trim();
+            string name = string.IsNullOrWhiteSpace(stationName) ? code : stationName.Trim();
+            station = name == code ? code : name + " (" + code + ")";
             this.trackingId = string.IsNullOrEmpty(trackingId) ? "IDLE" : trackingId;
+        }
+
+        /// <summary>The two lines burned into a picture at this moment.</summary>
+        public string[] Lines()
+        {
+            return new[] {
+                TrustedClock.Stamp(clock.NowIst()) + (clock.Verified ? "" : "  (PC time)"),
+                "STATION " + station + "   •   " + trackingId };
         }
 
         public unsafe void Apply(byte[] nv12, int frameWidth, int frameHeight)
         {
-            DateTime now = DateTime.Now;
-            long current = now.Ticks / TimeSpan.TicksPerSecond;
-            if (current != second || alpha == null)
+            long current = clock.NowMs() / 1000;
+            if (current != second || alpha == null || renderedFor != frameWidth)
             {
                 second = current;
-                Render(frameWidth, frameHeight, now);
+                renderedFor = frameWidth;
+                Render(frameWidth, frameHeight);
             }
             fixed (byte* picture = nv12)
             fixed (byte* a = alpha)
@@ -66,25 +77,23 @@ namespace Pvms.Station.Media
             }
         }
 
-        private unsafe void Render(int frameWidth, int frameHeight, DateTime now)
+        private unsafe void Render(int frameWidth, int frameHeight)
         {
-            string time = now.ToString("dd MMM, HH:mm:ss", CultureInfo.InvariantCulture);
-            var lines = new[] {
-                "STATION  " + stationCode + "   •   TRACKING  " + trackingId,
-                stationName + "   •   " + time };
-            int pad = Math.Max(8, (int)Math.Round(frameWidth * 0.012));
-            int size = Math.Min(22, Math.Max(13, (int)Math.Round(frameWidth / 80.0)));
+            var lines = Lines();
+            int pad = Math.Max(4, (int)Math.Round(frameWidth * 0.012));
+            int size = Math.Min(32, Math.Max(11, (int)Math.Round(frameWidth / 80.0)));
             int lineHeight = (int)Math.Round(size * 1.4);
             using (var label = new Font("Segoe UI", size, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (var mono = new Font("Consolas", size, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var mono = new Font("Consolas", size, FontStyle.Bold, GraphicsUnit.Pixel))
             {
                 int textWidth;
                 using (var probe = new Bitmap(1, 1))
                 using (var g = Graphics.FromImage(probe))
                 {
+                    // Consolas digits share one width, so the box does not twitch.
                     textWidth = (int)Math.Ceiling(Math.Max(
-                        g.MeasureString(lines[0], label).Width,
-                        g.MeasureString(new string(lines[1].Select(c => char.IsDigit(c) ? '0' : c).ToArray()), mono).Width));
+                        g.MeasureString(lines[0], mono).Width,
+                        g.MeasureString(lines[1], label).Width));
                 }
                 left = pad & ~1;
                 top = pad & ~1;
@@ -102,7 +111,7 @@ namespace Pvms.Station.Media
                             g.FillRectangle(background, 0, 0, width, height);
                             for (int i = 0; i < lines.Length; i++)
                             {
-                                Font font = i == 0 ? label : mono;
+                                Font font = i == 0 ? mono : label;
                                 float x = pad * 0.5f, y = pad * 0.4f + i * lineHeight;
                                 g.DrawString(lines[i], font, shadow, x + 1, y + 1);
                                 g.DrawString(lines[i], font, Brushes.White, x, y);
@@ -162,8 +171,33 @@ namespace Pvms.Station.Media
             return (byte)(value < 0 ? 0 : value > 255 ? 255 : value);
         }
 
-        /// <summary>Full-resolution JPEG, lowered in quality until it fits the server limit.</summary>
-        public static byte[] ToJpeg(byte[] nv12, int width, int height, int maxBytes)
+        /// <summary>Every step-th pixel of an NV12 picture, still NV12.</summary>
+        public static unsafe void Downscale(byte[] source, int width, int height, int step, byte[] target, int outWidth, int outHeight)
+        {
+            fixed (byte* from = source)
+            fixed (byte* to = target)
+            {
+                for (int y = 0; y < outHeight; y++)
+                {
+                    byte* line = from + y * step * width;
+                    for (int x = 0; x < outWidth; x++) to[y * outWidth + x] = line[x * step];
+                }
+                byte* chroma = from + width * height;
+                byte* outChroma = to + outWidth * outHeight;
+                for (int y = 0; y < outHeight / 2; y++)
+                {
+                    byte* line = chroma + y * step * width;
+                    for (int x = 0; x < outWidth / 2; x++)
+                    {
+                        outChroma[y * outWidth + x * 2] = line[x * step * 2];
+                        outChroma[y * outWidth + x * 2 + 1] = line[x * step * 2 + 1];
+                    }
+                }
+            }
+        }
+
+        /// <summary>JPEG, lowered in quality until it fits the server limit.</summary>
+        public static byte[] ToJpeg(byte[] nv12, int width, int height, int maxBytes, long best = 85)
         {
             var bgra = new byte[width * height * 4];
             ToBgra(nv12, width, height, 1, bgra);
@@ -173,7 +207,7 @@ namespace Pvms.Station.Media
                 var data = bitmap.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb);
                 System.Runtime.InteropServices.Marshal.Copy(bgra, 0, data.Scan0, bgra.Length);
                 bitmap.UnlockBits(data);
-                foreach (long quality in new[] { 85L, 70L, 55L, 40L })
+                foreach (long quality in new[] { best, 70L, 55L, 40L })
                 {
                     using (var stream = new MemoryStream())
                     using (var parameters = new EncoderParameters(1))

@@ -74,7 +74,11 @@
           <TextBlock DockPanel.Dock="Left" Text="PVMS Station" Foreground="White" FontSize="17" FontWeight="Bold" VerticalAlignment="Center"/>
           <TextBlock x:Name="StationText" DockPanel.Dock="Left" Margin="14,0,0,0" Foreground="#B9C7E0" VerticalAlignment="Center"/>
           <Button x:Name="SignOutButton" DockPanel.Dock="Right" Style="{StaticResource BarButton}" Content="Sign out" Margin="14,0,0,0"/>
-          <TextBlock x:Name="UserText" DockPanel.Dock="Right" Foreground="#B9C7E0" VerticalAlignment="Center" Margin="20,0,0,0"/>
+          <TextBlock x:Name="UserText" DockPanel.Dock="Right" Foreground="#B9C7E0" VerticalAlignment="Center" Margin="20,0,0,0" MaxWidth="220" TextTrimming="CharacterEllipsis"/>
+          <Border x:Name="LiveBadge" DockPanel.Dock="Right" Background="#B45309" CornerRadius="6" Padding="10,3" Margin="16,0,0,0"
+                  VerticalAlignment="Center" Visibility="Collapsed">
+            <TextBlock Text="Admin is viewing live" Foreground="White" FontSize="12" FontWeight="SemiBold"/>
+          </Border>
           <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
             <Ellipse x:Name="NetworkDot" Width="9" Height="9" Margin="16,0,6,0"/>
             <TextBlock x:Name="NetworkText" Foreground="#EAF1FF"/>
@@ -106,6 +110,8 @@
               <StackPanel x:Name="CameraMessage" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="24">
                 <TextBlock x:Name="CameraMessageText" Foreground="White" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="420"/>
               </StackPanel>
+              <TextBlock x:Name="ClockText" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="12,8" Foreground="#EAF1FF"
+                         FontFamily="Consolas" FontSize="13"/>
               <Border x:Name="RecBadge" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="12" Background="#EF4444"
                       CornerRadius="8" Padding="12,5" Visibility="Collapsed">
                 <TextBlock x:Name="RecText" Foreground="White" FontWeight="Bold" FontFamily="Consolas" FontSize="16"/>
@@ -136,7 +142,9 @@
             <Button x:Name="PhotoButton" DockPanel.Dock="Left" Content="Photo (F8)" Margin="8,0,0,0"/>
             <Button x:Name="ReportButton" DockPanel.Dock="Right" Content="Report issue" Margin="8,0,0,0"/>
             <Button x:Name="RestartButton" DockPanel.Dock="Right" Content="Restart camera" Margin="8,0,0,0"/>
-            <ComboBox x:Name="CameraList" DockPanel.Dock="Right" Width="190" Focusable="False" VerticalContentAlignment="Center"/>
+            <ComboBox x:Name="QualityList" DockPanel.Dock="Right" Width="78" Margin="8,0,0,0" Focusable="False" VerticalContentAlignment="Center"
+                      ToolTip="Video quality. Auto picks what this PC records without dropping frames."/>
+            <ComboBox x:Name="CameraList" DockPanel.Dock="Right" Width="170" Focusable="False" VerticalContentAlignment="Center"/>
           </DockPanel>
         </Grid>
 

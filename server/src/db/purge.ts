@@ -147,6 +147,8 @@ export interface RetentionPurgeResult {
   failures: number;
 }
 
+const PENDING_BATCHES = 25;
+
 /**
  * Apply the `marketplace_retention_policies` retention window to real
  * Firebase Storage objects + DB rows. The two phases MUST be split:
@@ -193,7 +195,10 @@ export async function runRetentionPurge(
   // from previous failures (manual delete, retention purge, etc.). These
   // are Storage-only: no DB row to delete afterwards, only a successful
   // DELETE on the queue table.
-  if (bucket) {
+  // Packing photos arrive here by the hundred, so drain batch after batch
+  // while deletes succeed (bounded: at most PENDING_BATCHES per run).
+  for (let batch = 0, more = !!bucket; bucket && more && batch < PENDING_BATCHES; batch += 1) {
+    let drained = 0;
     const pending = await pool.query<{ id: number; storage_path: string }>(
       `SELECT id, storage_path FROM pending_storage_deletions
        ORDER BY last_attempt_at ASC
@@ -204,6 +209,7 @@ export async function runRetentionPurge(
       try {
         await bucket.file(row.storage_path).delete({ ignoreNotFound: true });
         await pool.query(`DELETE FROM pending_storage_deletions WHERE id = $1`, [row.id]);
+        drained += 1;
       } catch (err) {
         try {
           await pool.query(
@@ -220,6 +226,7 @@ export async function runRetentionPurge(
         }
       }
     }
+    more = pending.rows.length >= Math.max(1, limit) && drained > 0;
   }
 
   // Phase 1: walk expired video_assets FIRST so their Firebase Storage files

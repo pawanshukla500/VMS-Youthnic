@@ -203,6 +203,94 @@ internal static class Tests
             Check(!File.Exists(again.PhotoPath("e1")), "jpeg removed with its entry");
         });
 
+        Run("quality: the rung follows the PC", () =>
+        {
+            Equal(0, VideoProfiles.BestLevel(true, 8, 16000));
+            Equal(1, VideoProfiles.BestLevel(true, 4, 4000));
+            Equal(1, VideoProfiles.BestLevel(true, 2, 8000));
+            Equal(1, VideoProfiles.BestLevel(false, 4, 8000));
+            Equal(2, VideoProfiles.BestLevel(false, 2, 4000));
+        });
+        Run("quality: 2K only from a camera that moves at 2K", () =>
+        {
+            var k2 = VideoProfiles.Ladder[0];
+            var hd = VideoProfiles.Ladder[1];
+            var good = new[] { Mode(1280, 720, 30), Mode(1920, 1080, 30), Mode(2560, 1440, 30) };
+            Equal(1440, VideoProfiles.PickMode(good, k2).Height);
+            Equal(1080, VideoProfiles.PickMode(good, hd).Height);
+            var slow = new[] { Mode(1280, 720, 30), Mode(1920, 1080, 30), Mode(2560, 1440, 15) };
+            Equal(1080, VideoProfiles.PickMode(slow, k2).Height);
+            var usb = new[] { Mode(640, 480, 30), Mode(1280, 720, 10), Mode(1920, 1080, 30), Mode(2592, 1944, 30) };
+            Equal(1080, VideoProfiles.PickMode(usb, k2).Height);
+            var onlyBig = new[] { Mode(3840, 2160, 30) };
+            Equal(2160, VideoProfiles.PickMode(onlyBig, hd).Height);
+        });
+        Run("quality: steps down only after two laggy recordings, and remembers", () =>
+        {
+            string dir = Path.Combine(root, "quality");
+            Directory.CreateDirectory(dir);
+            var governor = new QualityGovernor(dir, "1.0.0", true, 8, 16000);
+            Equal("2K", governor.Current.Name);
+            Check(!governor.Report(1440, 900, 100, 30, 30), "one bad recording is not enough");
+            Check(!governor.Report(1440, 900, 0, 30, 30), "a good one resets");
+            Check(!governor.Report(1440, 900, 100, 30, 30), "count restarted");
+            Check(governor.Report(1440, 500, 0, 18, 30), "2K from a slow camera");
+            Equal("1080p", governor.Current.Name);
+            Check(!governor.Report(1080, 600, 0, 23, 30) && !governor.Report(1080, 600, 0, 23, 30), "a slow camera does not lower 1080p");
+            Equal("1080p", new QualityGovernor(dir, "1.0.0", true, 8, 16000).Current.Name);
+            Equal("2K", new QualityGovernor(dir, "1.0.1", true, 8, 16000).Current.Name);
+            governor.Choice = "720p";
+            Equal("720p", governor.Current.Name);
+            Check(!governor.Report(720, 1, 900, 5, 60), "a fixed choice is left alone");
+        });
+        Run("clock: follows the server, not the PC's clock", () =>
+        {
+            string dir = Path.Combine(root, "clock");
+            Directory.CreateDirectory(dir);
+            long pc = 1000000;
+            var clock = new TrustedClock(dir, () => pc);
+            Check(!clock.Verified, "nothing heard yet");
+            long sent = clock.MonoMs;
+            clock.Sync(5000000, sent, sent + 100);
+            Check(clock.Verified, "verified");
+            pc += 3600000; // someone moves the PC clock
+            Check(Math.Abs(clock.NowMs() - 5000050) < 1000, "kept server time, got " + clock.NowMs());
+            clock.Sync(9000000, sent, sent + 60000);
+            Check(clock.NowMs() < 6000000, "a very slow answer is ignored");
+            var reopened = new TrustedClock(dir, () => 1000000);
+            Check(!reopened.Verified && Math.Abs(reopened.NowMs() - 5000000) < 2000, "offline start uses the last offset");
+        });
+        Run("overlay: DD-MM-YYYY, 24-hour IST, station and tracking id", () =>
+        {
+            // 2026-12-21 20:00:05 UTC is 22-12-2026 01:30:05 in India.
+            long ms = (long)(new DateTime(2026, 12, 21, 20, 0, 5, DateTimeKind.Utc) - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+            Equal("22-12-2026 01:30:05 IST", TrustedClock.Stamp(TrustedClock.ToIst(ms)));
+            var clock = new TrustedClock(null, () => ms);
+            var lines = new Watermark(clock, "PACK-01", "Table 1", "SF123").Lines();
+            Equal("22-12-2026 01:30:05 IST  (PC time)", lines[0]);
+            Check(lines[1].Contains("Table 1 (PACK-01)") && lines[1].Contains("SF123"), lines[1]);
+            clock.Sync(ms, clock.MonoMs, clock.MonoMs);
+            Equal("22-12-2026 01:30:05 IST", new Watermark(clock, "PACK-01", null, null).Lines()[0]);
+            Check(new Watermark(clock, "PACK-01", null, null).Lines()[1].EndsWith("IDLE"), "idle");
+        });
+        Run("preview: downscaled picture keeps its colour planes", () =>
+        {
+            var source = new byte[8 * 4 * 3 / 2];
+            for (int i = 0; i < source.Length; i++) source[i] = (byte)i;
+            var small = new byte[4 * 2 * 3 / 2];
+            Pixels.Downscale(source, 8, 4, 2, small, 4, 2);
+            Equal("0,2,4,6,16,18,20,22,32,33,36,37", string.Join(",", small.Select(b => b.ToString())));
+        });
+        Run("log: the admin's device log gets redacted lines", () =>
+        {
+            var seen = new List<string>();
+            Action<string, string> listener = (level, text) => seen.Add(level + " " + text);
+            Log.Written += listener;
+            Log.Warn("Bearer abcdefghijklmnopqrstuvwxyz\nsecond");
+            Log.Written -= listener;
+            Equal("WARN Bearer [redacted] | second", seen[0]);
+        });
+
         RecordingTests();
 
         Console.WriteLine();
@@ -229,6 +317,16 @@ internal static class Tests
                 + result.Stats["avgComposeMs"] + " ms, " + result.Bytes / 1024 + " KB]");
             Check(fps > 28.5, "frame rate " + fps);
         });
+        Run("record: 2K synthetic source, smooth", () =>
+        {
+            var result = Record(store.VideoPath("v2k"), 8, 600, null, 2560, 1440);
+            Check(result.Error == null, result.Error);
+            double fps = Convert.ToDouble(result.Stats["outputFps"]);
+            Console.Write(" [" + result.Stats["encoder"] + ", " + fps + " fps, " + result.Stats["dropped"] + " dropped, " + result.Bytes / 1024 + " KB]");
+            Equal(2560, (int)result.Stats["width"]);
+            // A build machine without a hardware encoder cannot be held to 2K30.
+            if ((string)result.Stats["encoder"] == "hardware") Check(fps > 28.5, "frame rate " + fps);
+        });
         Run("record: stops by itself at the item limit", () =>
         {
             bool reached = false;
@@ -246,6 +344,10 @@ internal static class Tests
             Equal(1, store.RecoverInterrupted(id => false));
             Equal("pending", store.Get("cut").Status);
             Check(store.Get("empty") == null, "empty removed");
+            long trimmed = new FileInfo(store.VideoPath("cut")).Length;
+            Check(trimmed < whole.Length - whole.Length / 4 || trimmed == whole.Length - whole.Length / 4, "never grows");
+            Mp4.Trim(store.VideoPath("cut"));
+            Equal(trimmed, new FileInfo(store.VideoPath("cut")).Length);
         });
         Run("photo: JPEG fits the server limit", () =>
         {
@@ -258,9 +360,14 @@ internal static class Tests
 
     private static RecorderResult Record(string path, int seconds, int limit, Action deadline)
     {
-        using (var camera = new SyntheticCamera())
+        return Record(path, seconds, limit, deadline, 1920, 1080);
+    }
+
+    private static RecorderResult Record(string path, int seconds, int limit, Action deadline, int width, int height)
+    {
+        using (var camera = new SyntheticCamera(width, height))
         {
-            var recorder = new Recorder(path, camera.Width, camera.Height, camera.Fps, limit, new Watermark("ST-1", "Station one", "SF123456789FPL"));
+            var recorder = new Recorder(path, camera.Width, camera.Height, camera.Fps, limit, new Watermark(new TrustedClock(null), "ST-1", "Station one", "SF123456789FPL"));
             if (deadline != null) recorder.DeadlineReached += deadline;
             camera.FrameReady += recorder.Add;
             camera.Start();
@@ -269,6 +376,11 @@ internal static class Tests
             Check(task.Wait(30000), "encoder did not finish");
             return task.Result;
         }
+    }
+
+    private static CameraMode Mode(int width, int height, double fps)
+    {
+        return new CameraMode { Width = width, Height = height, Fps = fps };
     }
 
     private static List<OrderLine> Lines(params int[] quantities)

@@ -36,6 +36,7 @@ namespace Pvms.Station.App
         public int SecondsPerItem;
         public int? Pieces;
         public int LimitSeconds;
+        public long StartedMono;
     }
 
     public sealed class StationController
@@ -44,7 +45,9 @@ namespace Pvms.Station.App
         private readonly Api api;
         private readonly OrderCache cache;
         private readonly SyncEngine sync;
-        private readonly Func<string, Camera> cameraFactory;
+        private readonly Func<string, VideoProfile, Camera> cameraFactory;
+        private readonly TrustedClock clock;
+        private bool reopenForQuality;
         private readonly SemaphoreSlim transitions = new SemaphoreSlim(1);
         private readonly List<Task> saving = new List<Task>();
         private readonly Action<Action> post;
@@ -52,10 +55,14 @@ namespace Pvms.Station.App
         private Stopwatch scanClock;
         private volatile bool photoRequested;
         private bool refreshing;
+        private long lastFrameMono;
+        private Task<Recorder> creating; // an encoder still starting up
+        private const int FrozenCameraMs = 5000;
 
         public Profile Profile { get; private set; }
         public Parcel Parcel { get; private set; }
         public ActiveRecording Active { get; private set; }
+        public QualityGovernor Quality { get; private set; }
         public OrderContext Pending { get; private set; }  // shipment waiting for the packer's choice
         public Camera Camera { get; private set; }
         public string CameraError { get; private set; }
@@ -73,8 +80,11 @@ namespace Pvms.Station.App
         public event Action DismissPrompts;
         public event Action<Frame> PreviewFrame;
 
-        public StationController(Store store, Api api, OrderCache cache, SyncEngine sync, Func<string, Camera> cameraFactory, Action<Action> post)
+        public StationController(Store store, Api api, OrderCache cache, SyncEngine sync, Func<string, VideoProfile, Camera> cameraFactory,
+            TrustedClock clock, QualityGovernor quality, Action<Action> post)
         {
+            this.clock = clock;
+            Quality = quality;
             this.store = store;
             this.api = api;
             this.cache = cache;
@@ -103,7 +113,7 @@ namespace Pvms.Station.App
             CameraError = null;
             Notify();
             CloseCamera();
-            Camera camera = cameraFactory(PreferredCamera);
+            Camera camera = cameraFactory(PreferredCamera, Quality.Current);
             camera.FrameReady += OnFrame;
             camera.Failed += message => post(() => OnCameraFailed(camera, message));
             try
@@ -140,6 +150,7 @@ namespace Pvms.Station.App
         // Camera thread.
         private void OnFrame(Frame frame)
         {
+            Interlocked.Exchange(ref lastFrameMono, clock.MonoMs);
             ActiveRecording active = Active;
             if (active != null) active.Recorder.Add(frame);
             if (photoRequested)
@@ -277,6 +288,7 @@ namespace Pvms.Station.App
             ShowOrder();
 
             if (!CameraReady) { await StartCamera(); }
+            if (Parcel != parcel || Profile == null) return; // stopped or signed out meanwhile
             if (!CameraReady) { Refuse("Camera is not ready, so nothing is being recorded. " + (CameraError ?? "Press Restart camera.")); return; }
             Camera camera = Camera;
             if (camera.Height < Limits.MinRecordingHeight)
@@ -309,14 +321,24 @@ namespace Pvms.Station.App
                 Width = camera.Width,
                 Height = camera.Height,
                 Fps = camera.Fps,
-                Timestamp = Time.NowMs(),
+                Timestamp = clock.NowMs(),
             };
-            var watermark = new Watermark(station, Profile.StationName, trackingId);
-            Recorder recorder = await Task.Run(() => new Recorder(store.VideoPath(id), camera.Width, camera.Height, camera.Fps, limit, watermark));
+            record.StationName = Profile.StationName;
+            record.TimeVerified = clock.Verified;
+            record.Items = Snapshot(context);
+            var watermark = new Watermark(clock, station, Profile.StationName, trackingId);
+            string path = store.VideoPath(id);
+            creating = Task.Run(() => new Recorder(path, camera.Width, camera.Height, camera.Fps, limit, watermark));
+            Recorder recorder;
+            try { recorder = await creating; }
+            finally { creating = null; }
+            // Stop, sign-out or a closed window while the encoder was starting: nothing is recorded.
+            if (Parcel != parcel || Camera != camera || Profile == null) { Discard(recorder, path); return; }
             record.VideoBitrate = recorder.Bitrate;
-            record.Timestamp = Time.NowMs();
-            store.Save(record);
-            var active = new ActiveRecording { Record = record, Recorder = recorder, StartedAtMs = record.Timestamp, SecondsPerItem = perItem, Pieces = pieces, LimitSeconds = limit };
+            record.Timestamp = clock.NowMs();
+            try { store.Save(record); }
+            catch { Discard(recorder, path); throw; }
+            var active = new ActiveRecording { Record = record, Recorder = recorder, StartedAtMs = Time.NowMs(), SecondsPerItem = perItem, Pieces = pieces, LimitSeconds = limit, StartedMono = clock.MonoMs };
             recorder.DeadlineReached += () => post(() => AutoStop(active, "Recording for " + trackingId + " reached its " + active.LimitSeconds + "s limit ("
                 + Limits.EffectiveItemCount(active.Pieces) + " item" + (Limits.EffectiveItemCount(active.Pieces) == 1 ? "" : "s") + " × " + active.SecondsPerItem
                 + "s) and stopped. The video is saved and queued for upload."));
@@ -324,11 +346,39 @@ namespace Pvms.Station.App
             recorder.Broke += message => post(() => AutoStop(active, "Recording stopped unexpectedly: " + message + ". The video up to this point is saved."));
             Active = active;
             parcel.RecordingId = id;
-            parcel.RecordingStartedMs = record.Timestamp;
+            parcel.RecordingStartedMs = active.StartedAtMs;
             Log.Info("Recording " + trackingId + " (limit " + limit + " s, " + camera.Width + "x" + camera.Height + ", started "
-                + (scanClock == null ? 0 : scanClock.ElapsedMilliseconds) + " ms after the scan)");
+                + (scanClock == null ? 0 : scanClock.ElapsedMilliseconds) + " ms after the scan, " + (recorder.Hardware ? "hardware" : "software") + " encoder)");
             Notify();
             AnnounceMultiItem();
+        }
+
+        // An encoder that was never attached to the camera: close it and drop the empty file.
+        private static void Discard(Recorder recorder, string path)
+        {
+            recorder.Stop().ContinueWith(done =>
+            {
+                try { File.Delete(path); }
+                catch (IOException error) { Log.Warn(error.Message); }
+                catch (UnauthorizedAccessException error) { Log.Warn(error.Message); }
+            }, TaskScheduler.Default);
+        }
+
+        /// <summary>The app is quitting: an encoder still starting must not keep the process alive.</summary>
+        public void AbandonPendingRecording()
+        {
+            Task<Recorder> pending = creating;
+            if (pending == null) return;
+            Parcel = null;
+            try { if (pending.Wait(15000)) pending.Result.Stop().Wait(5000); }
+            catch (AggregateException error) { Log.Warn("Recorder not started: " + error.InnerException.Message); }
+        }
+
+        private static List<Dictionary<string, object>> Snapshot(OrderContext context)
+        {
+            return context.Items.Take(100).Select(item => new Dictionary<string, object> {
+                { "sku", Http.Truncate(item.Sku, 128) }, { "marketplaceSku", Http.Truncate(item.MarketplaceSku, 300) },
+                { "quantity", Math.Min(Math.Max(1, item.Quantity), 10000) } }).ToList();
         }
 
         private void Refuse(string message)
@@ -360,6 +410,10 @@ namespace Pvms.Station.App
             Active = null;
             Task<RecorderResult> finishing = active.Recorder.Stop();
             string id = active.Record.Id, tracking = active.Record.TrackingId;
+            long endedAt = clock.NowMs();
+            Camera recordedWith = Camera;
+            int height = active.Record.Height;
+            double cameraFps = recordedWith == null ? 0 : recordedWith.MeasuredFps;
             Task save = finishing.ContinueWith(task =>
             {
                 RecorderResult result = task.Result;
@@ -375,9 +429,15 @@ namespace Pvms.Station.App
                     r.Duration = Math.Max(1, result.DurationSeconds);
                     r.SizeBytes = result.Bytes;
                     r.Stats = result.Stats;
+                    r.EndedAt = endedAt;
                 });
                 sync.Wake();
-                post(() => { if (message == null) Raise(Sound.Saved); Notify(); });
+                post(() =>
+                {
+                    if (message == null) Raise(Sound.Saved);
+                    Judge(result, height, cameraFps);
+                    Notify();
+                });
             }, TaskScheduler.Default);
             lock (saving)
             {
@@ -387,6 +447,32 @@ namespace Pvms.Station.App
             if (message != null) Say(message, true);
             Notify();
             return Task.FromResult(0);
+        }
+
+        // Dropped frames mean this PC cannot keep up: record one step lower.
+        private void Judge(RecorderResult result, int height, double cameraFps)
+        {
+            if (result.Stats == null) return;
+            long frames = Convert.ToInt64(result.Stats["frames"]), dropped = Convert.ToInt64(result.Stats["dropped"]);
+            if (!Quality.Report(height, frames, dropped, cameraFps, result.DurationSeconds)) return;
+            reopenForQuality = true;
+            Log.Warn("Recording quality lowered to " + Quality.Current.Name + " after dropped frames (" + dropped + " of " + (frames + dropped) + ")");
+            Say("This PC cannot record that resolution smoothly. Recording continues at " + Quality.Current.Name + ".", false);
+        }
+
+        /// <summary>Applies a new quality choice as soon as nothing is being recorded.</summary>
+        public async Task ApplyQuality()
+        {
+            if (Active != null || Camera == null) { reopenForQuality = Active != null; return; }
+            await transitions.WaitAsync();
+            try
+            {
+                if (Active != null) { reopenForQuality = true; return; }
+                reopenForQuality = false;
+                CloseCamera();
+                await StartCamera();
+            }
+            finally { transitions.Release(); }
         }
 
         /// <summary>Stop button: save the video and clear the screen for the next parcel.</summary>
@@ -424,6 +510,16 @@ namespace Pvms.Station.App
         /// <summary>Twice a second: re-check an order that had no lines yet.</summary>
         public async void Tick()
         {
+            // A stalled USB camera can stop delivering without ever reporting an error.
+            ActiveRecording recording = Active;
+            if (recording != null && Camera != null && CameraError == null
+                && clock.MonoMs - Math.Max(recording.StartedMono, Interlocked.Read(ref lastFrameMono)) > FrozenCameraMs)
+            {
+                Log.Warn("No picture from the camera for " + FrozenCameraMs / 1000 + " s");
+                OnCameraFailed(Camera, "The camera stopped sending video. Check the cable and press Restart camera.");
+                return;
+            }
+            if (reopenForQuality && Active == null && !CameraStarting) await ApplyQuality();
             Parcel parcel = Parcel;
             if (parcel == null || refreshing || Time.NowMs() < parcel.NextRefreshAt || !parcel.Order.ShouldAutoRefresh(parcel.RefreshTries)) return;
             parcel.RefreshTries++;
@@ -475,6 +571,7 @@ namespace Pvms.Station.App
                 {
                     r.OrderId = r.OrderId ?? parcel.Order.OrderId;
                     r.Marketplace = r.Marketplace ?? parcel.Order.Marketplace;
+                    if (r.Items == null || r.Items.Count == 0) r.Items = Snapshot(parcel.Order);
                 });
             }
             AnnounceMultiItem();
@@ -537,7 +634,7 @@ namespace Pvms.Station.App
             {
                 try
                 {
-                    new Watermark(active.Record.StationId, profile.StationName, active.Record.TrackingId).Apply(frame, width, height);
+                    new Watermark(clock, active.Record.StationId, profile.StationName, active.Record.TrackingId).Apply(frame, width, height);
                     byte[] jpeg = Pixels.ToJpeg(frame, width, height, Limits.MaxPhotoBytes);
                     store.AddEvidence(new Evidence
                     {

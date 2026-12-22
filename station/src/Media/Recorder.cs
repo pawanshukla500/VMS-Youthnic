@@ -35,7 +35,10 @@ namespace Pvms.Station.Media
         private readonly int width, height, fps;
         private readonly Watermark watermark;
         private readonly BlockingCollection<Pending> queue = new BlockingCollection<Pending>(24) /* rides out a busy PC */;
-        private readonly ConcurrentBag<byte[]> pool = new ConcurrentBag<byte[]>();
+        // Frame buffers are megabytes each, so every recording reuses the same ones:
+        // a new set per parcel grew the app past 1 GB over a shift.
+        private static readonly ConcurrentStack<byte[]> Pool = new ConcurrentStack<byte[]>();
+        private const int PoolLimit = 32;
         private readonly TaskCompletionSource<RecorderResult> done = new TaskCompletionSource<RecorderResult>();
         private readonly ManualResetEventSlim ready = new ManualResetEventSlim();
         private Exception startError;
@@ -47,6 +50,22 @@ namespace Pvms.Station.Media
         private bool sizeReported;
 
         public readonly int Bitrate;
+        /// <summary>Which encoder the file is really written with.</summary>
+        public bool Hardware { get; private set; }
+        /// <summary>Tests and weak-PC simulation only.</summary>
+        private static volatile bool forceSoftware;
+        public static bool ForceSoftware { get { return forceSoftware; } set { forceSoftware = value; } }
+        // A hardware encoder that died mid-recording (driver reset, memory run out)
+        // is left alone for a while, then tried again: software cannot do 2K.
+        private static long hardwareFailedAt;
+        private static bool HardwareDistrusted
+        {
+            get
+            {
+                long at = Interlocked.Read(ref hardwareFailedAt);
+                return forceSoftware || at != 0 && Stopwatch.GetTimestamp() - at < 600 * Stopwatch.Frequency;
+            }
+        }
         /// <summary>Frames later than this are not recorded. May be raised while recording.</summary>
         public volatile int MaxSeconds;
         public long MaxBytes = Limits.MaxRecordingBytes;
@@ -96,8 +115,7 @@ namespace Pvms.Station.Media
                 }
             }
             lastTime = frame.Time;
-            byte[] copy;
-            if (!pool.TryTake(out copy)) copy = new byte[frame.Data.Length];
+            byte[] copy = Rent(frame.Data.Length);
             long started = Stopwatch.GetTimestamp();
             Buffer.BlockCopy(frame.Data, 0, copy, 0, copy.Length);
             watermark.Apply(copy, width, height);
@@ -108,9 +126,22 @@ namespace Pvms.Station.Media
             {
                 // An encoder that cannot keep up drops frames; the camera never waits.
                 if (queue.TryAdd(new Pending { Data = copy, Time = frame.Time - firstTime })) frames++;
-                else { dropped++; pool.Add(copy); }
+                else { dropped++; Return(copy); }
             }
-            catch (InvalidOperationException) { pool.Add(copy); } // stopping
+            catch (InvalidOperationException) { Return(copy); } // stopping
+        }
+
+        private static byte[] Rent(int length)
+        {
+            byte[] buffer;
+            // Buffers of another size are let go (the quality was changed).
+            while (Pool.TryPop(out buffer)) if (buffer.Length == length) return buffer;
+            return new byte[length];
+        }
+
+        private static void Return(byte[] buffer)
+        {
+            if (Pool.Count < PoolLimit) Pool.Push(buffer);
         }
 
         /// <summary>Finishes the file in the background.</summary>
@@ -139,13 +170,17 @@ namespace Pvms.Station.Media
             try
             {
                 Mf.Startup();
-                try { writer = Open(true, out stream); }
-                catch (COMException error)
+                bool software = HardwareDistrusted;
+                try { writer = Open(!software, out stream); }
+                catch (Exception error) // COM errors arrive as COMException, ArgumentException and others
                 {
+                    if (software) throw;
                     Log.Warn("Hardware video encoder unavailable, using software: " + error.Message);
-                    if (File.Exists(path)) File.Delete(path);
+                    try { File.Delete(path); }
+                    catch (IOException locked) { Log.Warn(locked.Message); }
                     writer = Open(false, out stream);
                 }
+                Hardware = Mf.UsesHardware(writer, stream);
             }
             catch (Exception error) { startError = error; }
             ready.Set();
@@ -157,7 +192,7 @@ namespace Pvms.Station.Media
                     foreach (Pending item in queue.GetConsumingEnumerable())
                     {
                         Write(writer, stream, item, duration);
-                        pool.Add(item.Data);
+                        Return(item.Data);
                         endTime = item.Time + duration;
                         written++;
                         if (!sizeReported && written % (fps * 2) == 0 && new FileInfo(path).Length >= MaxBytes)
@@ -173,13 +208,14 @@ namespace Pvms.Station.Media
                     failure = error.Message;
                     Log.Error("Recording failed", error);
                     stopped = true;
+                    if (Hardware) Interlocked.Exchange(ref hardwareFailedAt, Stopwatch.GetTimestamp());
                     var handler = Broke;
                     if (handler != null) handler("the video encoder stopped");
                 }
                 if (written > 0)
                 {
                     try { writer.DoFinalize(); }
-                    catch (COMException error) { failure = failure ?? error.Message; Log.Error("Finishing the video failed", error); }
+                    catch (Exception error) { failure = failure ?? error.Message; Log.Error("Finishing the video failed", error); }
                 }
                 Mf.Release(writer);
             }
@@ -198,7 +234,7 @@ namespace Pvms.Station.Media
             double seconds = (double)endTime / TimeSpan.TicksPerSecond;
             double toMs = 1000.0 / Stopwatch.Frequency;
             return new Dictionary<string, object> {
-                { "mode", "native" }, { "frames", frames },
+                { "mode", "native" }, { "encoder", Hardware ? "hardware" : "software" }, { "frames", frames },
                 { "cameraFps", seconds > 0 ? Math.Round((frames + dropped) / seconds, 1) : 0 },
                 { "outputFps", seconds > 0 ? Math.Round(frames / seconds, 1) : 0 },
                 { "gaps", gaps }, { "maxGapMs", (int)(maxGap / TimeSpan.TicksPerMillisecond) }, { "dropped", dropped },
@@ -228,10 +264,13 @@ namespace Pvms.Station.Media
             IMFSinkWriter writer;
             Mf.MFCreateSinkWriterFromURL(path, IntPtr.Zero, options, out writer);
             Mf.Release(options);
+            bool opened = false;
+            try
+            {
 
             IMFAttributes output = VideoType(Mf.H264);
             Mf.Set(output, Mf.AvgBitrate, Bitrate);
-            Mf.Set(output, Mf.Mpeg2Profile, 77);
+            Mf.Set(output, Mf.Mpeg2Profile, 100); // High: smaller files at the same quality
             IntPtr pointer = Mf.AsMediaType(output);
             writer.AddStream(pointer, out stream);
             Marshal.Release(pointer);
@@ -248,7 +287,12 @@ namespace Pvms.Station.Media
             Mf.Release(input);
             Mf.Release(encoding);
             writer.BeginWriting();
+            opened = true;
             return writer;
+
+            }
+            // A writer that failed to set up still holds the file.
+            finally { if (!opened) Mf.Release(writer); }
         }
 
         private IMFAttributes VideoType(Guid subtype)

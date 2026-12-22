@@ -16,6 +16,22 @@ Windows 10 or 11, 64-bit (.NET Framework 4.8 is built in), a webcam of at least
 3. Scan the shipping label: the order shows and recording starts.
 4. Tick each item, `F8` for a photo, then **Stop** or scan the next label.
 
+## Video
+
+- Up to 2560×1440 at 30 fps, H.264 (High profile) in MP4, written by the PC's
+  hardware encoder when it has one.
+- **Auto** quality (the list beside the camera) picks by the PC: 2K needs a
+  hardware encoder, 4 processors, 6 GB RAM and a camera that delivers 2K at
+  30 fps; otherwise 1080p, or 720p on a weak PC. Two recordings in a row that
+  drop frames step it down one level; a new app version tries again.
+- Every frame carries `DD-MM-YYYY HH:mm:ss IST`, the station name and code and
+  the tracking id, burned into the picture. The time follows the server, not the
+  PC's clock; a video recorded before the PC ever reached the server says
+  `(PC time)`. Operators cannot edit either.
+- Admins see each station under **Live Stations** in the web app, with a live
+  low-resolution view on request. The station shows **Admin is viewing live**
+  while someone watches.
+
 The limit is the admin's seconds-per-item setting (default 30) times the number
 of items. Recording stops by itself at the limit or at 150 MB.
 

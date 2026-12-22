@@ -197,6 +197,20 @@ docker-compose -f docker-compose.hostinger.yml up --build
   (sanitized, `server/src/recordingStats.ts`); laggy videos log
   `[recording] laggy video …`; System Health shows "Recording quality (24 h)".
 
+## Station app video, time stamp and live monitoring
+- Station app only (the web rule above is unchanged): quality ladder 2K / 1080p
+  / 720p (`station/src/Core/Quality.cs`), picked from encoder, processors and
+  RAM, stepped down after two laggy recordings.
+- Burned-in time is server time in IST, `DD-MM-YYYY HH:mm:ss IST`, web and
+  station alike (`serverTimeMs` on `/api/me`; `client/src/utils/serverClock.ts`,
+  `TrustedClock`). Never stamp evidence with the raw PC clock.
+- Live monitoring (`server/src/stationMonitor.ts`, web `/live-stations`,
+  `station/src/App/LiveMonitor.cs`): heartbeat + server-sent events, no polling.
+  Connections live in memory (one API instance). Preview frames are relayed,
+  never stored; each viewing is audited; the packer sees it.
+- A new server route needs an entry in `server/src/apiDocs.ts` (a test fails
+  otherwise).
+
 ## Scanned ids (packing page)
 - Tracking ids are stored in CAPITALS everywhere
   (`normalizeScannedId`, upload worker, server `normalizeScanId`, Order

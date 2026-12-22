@@ -1,6 +1,6 @@
 import React from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import {
+import { MonitorPlay,
   LayoutDashboard,
   Package,
   Video,
@@ -114,6 +114,10 @@ export default function Sidebar() {
             <NavLink to="/stations" aria-label="Stations" className={getNavClass}>
               <Store {...ICON_PROPS} />
               <span className="hidden md:inline font-body text-body">Stations</span>
+            </NavLink>
+            <NavLink to="/live-stations" aria-label="Live Stations" className={getNavClass}>
+              <MonitorPlay {...ICON_PROPS} />
+              <span className="hidden md:inline font-body text-body">Live Stations</span>
             </NavLink>
             <NavLink to="/system-health" aria-label="System Health" className={getNavClass}>
               <Activity {...ICON_PROPS} />

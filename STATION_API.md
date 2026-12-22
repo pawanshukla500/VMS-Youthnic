@@ -10,6 +10,9 @@ read-only [integration API](INTEGRATION_API.md) instead.
 - Errors: `{ "error": "..." }` with a 4xx/5xx status. In production 5xx
   messages are generic; the detail is in the server log.
 - Rate limit: 300 requests per minute per signed-in user.
+- Full OpenAPI 3 description with examples, roles and error codes:
+  `GET /api/openapi.json` (any signed-in account; limited to what it may call).
+  The integration API's is `GET /api/v1/openapi.json` with an `X-API-Key`.
 
 ## Order of one parcel
 
@@ -27,7 +30,9 @@ succeed, so every request is safe to send twice.
 
 ### `GET /api/me`
 
-`{ user_id, organization_id, role, station: {id, code, name} | null, packing: { recordingSecondsPerItem }, claimsUpdated }`.
+`{ user_id, organization_id, role, station: {id, code, name} | null, packing: { recordingSecondsPerItem }, claimsUpdated, serverTimeMs }`.
+`serverTimeMs` is the clock recordings are stamped with: a station corrects its
+own by it, so a wrong PC clock cannot misdate a video.
 When `claimsUpdated` is true, refresh the ID token before uploading (Storage
 rules read the organization claim from it).
 
@@ -67,6 +72,11 @@ Body: `id` (recording UUID), `trackingId`, `timestamp` (ms, capture start),
 `recordingStats` (`mode`: `worker`, `video-frame`, `animation-frame`, or
 `native` for the Windows app), and the attempt fence (`deviceId`,
 `uploadAttemptGeneration`, `uploadAttemptToken`).
+
+The Windows app also sends `endedAt` (ms), `stationName`, `timeSource`
+(`server` or `device`), `items` (`[{sku, marketplaceSku, quantity}]`, as shown
+to the packer) and `md5` (base64 MD5 of the file). A stored file whose MD5
+differs is refused with `409`.
 
 | Status | Meaning |
 | --- | --- |
@@ -119,6 +129,26 @@ Photo URLs expire after 10 minutes.
 
 Photos are deleted with their video (manual delete, retention, clean-up jobs,
 wipe); their files go through the same retry queue as videos.
+
+## Live monitoring
+
+The station reports; the server pushes to admins. Nothing is polled.
+
+| Endpoint | Use |
+| --- | --- |
+| `POST /api/station/heartbeat` | Every 15 s and on a change: station, recording, order and SKUs, upload queue, CPU, RAM, disk, camera, version, warnings. Answer: `{ serverTimeMs, preview }`. `{ deviceId, closing: true }` goes offline at once. |
+| `GET /api/station/stream?deviceId=` | Server-sent events: `{"type":"preview","on":true}` when an admin starts watching. |
+| `POST /api/station/preview?deviceId=` | Only while watched: one JPEG (field `file`, 480 px wide, at most 150 KB), about two a second. `{ watching: false }` means stop. |
+| `GET /api/admin/station-monitor` (manager) | All devices with their last report. |
+| `GET /api/admin/station-monitor/stream` (manager) | `snapshot`, `device` and `offline` events. |
+| `GET /api/admin/station-monitor/{deviceId}/preview` (manager) | `frame` events (base64 JPEG), then `ended` after 10 minutes. At most 10 viewers (429). Written to the audit log; frames are not stored. |
+| `GET /api/admin/station-monitor/{deviceId}/events` (manager) | Device log, `cursor`, `limit` (≤100), `level`. Kept 14 days. |
+
+One account can report for 20 devices at most (429). Admin streams close within a
+minute when the account is removed or loses its role.
+
+A device is offline 45 s after its last report. Live connections are held in the
+API process, which runs as one instance.
 
 ## Station app updates (no sign-in)
 

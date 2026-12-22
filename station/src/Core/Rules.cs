@@ -125,6 +125,7 @@ namespace Pvms.Station.Core
         public static int PickBitrate(int width, int height)
         {
             long pixels = (long)width * height;
+            if (pixels >= 3500000) return 5000000; // 2K, High profile: 150 MB is about 4 minutes
             if (pixels >= 2000000) return 4000000;
             if (pixels >= 900000) return 2000000;
             return 1150000;

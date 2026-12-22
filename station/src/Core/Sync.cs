@@ -36,6 +36,8 @@ namespace Pvms.Station.Core
         // from the server re-queues what it had blocked.
         private bool serverWasUnreachable = true;
 
+        private bool reportedEmpty;
+
         public volatile Profile Profile;
         public volatile bool Uploading;
 
@@ -67,6 +69,9 @@ namespace Pvms.Station.Core
         }
 
         public void Wake() { wake.Set(); }
+
+        /// <summary>This installation's id, the same in uploads and monitoring.</summary>
+        public string Device { get { return deviceId; } }
 
         public void Dispose()
         {
@@ -103,7 +108,7 @@ namespace Pvms.Station.Core
 
         private void Drain(Profile profile)
         {
-            while (!stop.IsCancellationRequested && Http.NetworkAvailable() && Profile == profile)
+            while (!stop.IsCancellationRequested && Http.NetworkAvailable() && SameAccount(profile))
             {
                 long now = Time.NowMs();
                 Recording next = Owned(profile).FirstOrDefault(r => RetryPolicy.IsEligible(r.Status, r.RetryCount, r.NextRetryAt, now));
@@ -117,8 +122,17 @@ namespace Pvms.Station.Core
                 Uploading = true;
                 try { Upload(next, profile); }
                 catch (IOException error) { Fail(next.Id, "Could not read the video: " + error.Message); }
+                // Anything else must count as an attempt too, or one bad video blocks the queue.
+                catch (Exception error) { Log.Error("Upload crashed", error); Fail(next.Id, error.Message); }
                 finally { Uploading = false; }
             }
+        }
+
+        // The profile object is replaced by every refresh; only the account matters.
+        private bool SameAccount(Profile profile)
+        {
+            Profile current = Profile;
+            return current != null && current.Uid == profile.Uid && current.OrganizationId == profile.OrganizationId;
         }
 
         private void Upload(Recording record, Profile profile)
@@ -143,6 +157,15 @@ namespace Pvms.Station.Core
                 marketplace = marketplace ?? context.Marketplace;
             }
             string path = record.StoragePath ?? StoragePaths.Video(organization, record.Timestamp, orderId, tracking, id);
+            // The server compares this with what Storage received before we delete.
+            string md5 = record.Md5;
+            if (md5 == null)
+            {
+                using (var hasher = System.Security.Cryptography.MD5.Create())
+                using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    md5 = Convert.ToBase64String(hasher.ComputeHash(stream));
+                store.Update(id, r => r.Md5 = md5);
+            }
             int generation = record.AttemptGeneration + 1;
             string token = Guid.NewGuid().ToString();
             store.Update(id, r =>
@@ -174,7 +197,7 @@ namespace Pvms.Station.Core
             string error = storage.Upload(auth.Token(), path, file, metadata, record.UploadSession,
                 session => store.Update(id, r => r.UploadSession = session),
                 percent => { if (percent >= lastSaved + 10 || percent == 100) { lastSaved = percent; store.Update(id, r => r.Progress = percent); } Telemetry(profile); },
-                () => !stop.IsCancellationRequested && Profile == profile);
+                () => !stop.IsCancellationRequested && SameAccount(profile));
             if (error != null)
             {
                 // Stale token without the organization claim: refresh and retry later.
@@ -189,7 +212,9 @@ namespace Pvms.Station.Core
                 { "timestamp", record.Timestamp }, { "duration", record.Duration }, { "stationId", record.StationId },
                 { "packerId", record.PackerId }, { "organizationId", organization }, { "storagePath", path },
                 { "mimeType", "video/mp4" }, { "sizeBytes", size }, { "width", record.Width }, { "height", record.Height },
-                { "fps", record.Fps }, { "videoBitrate", record.VideoBitrate }, { "recordingStats", record.Stats } }, 60000);
+                { "fps", record.Fps }, { "videoBitrate", record.VideoBitrate }, { "recordingStats", record.Stats },
+                { "md5", md5 }, { "endedAt", record.EndedAt > 0 ? (object)record.EndedAt : null }, { "stationName", record.StationName },
+                { "timeSource", record.TimeVerified ? "server" : "device" }, { "items", record.Items } }, 60000);
             if (!saved.Ok)
             {
                 // 409: the stored object is not this file any more — send it again.
@@ -199,7 +224,10 @@ namespace Pvms.Station.Core
             }
             // The server has verified the bytes: only now drop the local copy.
             store.Update(id, r => { r.Status = "completed"; r.Progress = 100; r.Error = null; r.UploadSession = null; });
-            File.Delete(file);
+            // Still held by another program (antivirus): the queue clean-up removes it later.
+            try { File.Delete(file); }
+            catch (IOException held) { Log.Warn("Uploaded copy not removed yet: " + held.Message); }
+            catch (UnauthorizedAccessException held) { Log.Warn("Uploaded copy not removed yet: " + held.Message); }
             Log.Info("Uploaded " + tracking + " (" + size + " bytes)");
         }
 
@@ -226,6 +254,8 @@ namespace Pvms.Station.Core
             if (now < nextTelemetryAt) return;
             nextTelemetryAt = now + 15000;
             var queue = Owned(profile).Where(r => r.Status != "completed").Take(200).ToList();
+            // Nothing waiting and the server already knows: no call.
+            if (queue.Count == 0 && reportedEmpty && !serverWasUnreachable) return;
             ApiResult result = api.Post("/api/video-upload-queue/sync", new Dictionary<string, object> {
                 { "deviceId", deviceId },
                 { "recordings", queue.Select(r =>
@@ -250,6 +280,7 @@ namespace Pvms.Station.Core
                 Log.Info("Server reachable again: re-queued " + blocked.TrackingId);
             }
             serverWasUnreachable = false;
+            reportedEmpty = queue.Count == 0;
 
             foreach (var command in Json.List(result.Body, "commands").OfType<IDictionary<string, object>>())
             {
