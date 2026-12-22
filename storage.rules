@@ -32,9 +32,14 @@ service firebase.storage {
       // Browsers never read videos directly: playback and downloads use
       // short-lived signed URLs minted by the server after its role checks.
       allow read: if false;
-      allow create: if isOrgMember(orgId) && isValidVideo() && claimsCaller(request.resource.metadata);
-      // Re-uploading an interrupted file is allowed only for the account
-      // that wrote it; nobody can overwrite another packer's video.
+      // An upload onto an existing path is also a "create" (it writes file
+      // contents), so both rules check who wrote the file that is there.
+      // Re-uploading an interrupted file is allowed only for that account;
+      // nobody can overwrite another packer's video.
+      allow create: if isOrgMember(orgId) && isValidVideo() && claimsCaller(request.resource.metadata)
+                    && (resource == null
+                        || (claimsCaller(resource.metadata)
+                            && resource.metadata.get('recordingSessionId', null) == request.resource.metadata.recordingSessionId));
       allow update: if isOrgMember(orgId) && isValidVideo()
                     && claimsCaller(resource.metadata)
                     && claimsCaller(request.resource.metadata)

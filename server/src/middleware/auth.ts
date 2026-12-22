@@ -251,12 +251,16 @@ export const authMiddleware = (pool: Pool) => async (request: FastifyRequest, re
     // 401 means "sign in again" to the apps and pauses their upload queues. A
     // database or Firebase outage must read as "try again" instead.
     const code = String((error as { code?: unknown })?.code ?? '');
-    if (verified || code === 'auth/internal-error' || code === 'app/network-error') {
-      console.error('Sign-in check could not run:', error instanceof Error ? error.message : error);
+    const message = error instanceof Error ? error.message : String(error);
+    // The SDK reports unreachable signing keys as a bad argument, told apart
+    // only by its message.
+    const keysUnreachable = code === 'auth/argument-error' && /^Error (while making request|fetching )/.test(message);
+    if (verified || keysUnreachable || code === 'auth/internal-error' || code === 'app/network-error') {
+      console.error('Sign-in check could not run:', message);
       reply.header('Retry-After', '5');
       return reply.status(503).send({ error: 'Service temporarily unavailable, please retry' });
     }
-    console.error('Auth verification failed:', error instanceof Error ? error.message : error);
+    console.error('Auth verification failed:', message);
     return reply.status(401).send({ error: 'Unauthorized: Invalid token' });
   }
 };

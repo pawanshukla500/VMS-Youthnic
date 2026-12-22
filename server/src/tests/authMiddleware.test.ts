@@ -30,6 +30,20 @@ describe('sign-in check failures', () => {
     expect((await call(async () => member)).statusCode).toBe(401);
   });
 
+  it('asks a caller with a forged token to sign in again', async () => {
+    verifyIdToken.mockRejectedValue(Object.assign(new Error('Firebase ID token has invalid signature.'), { code: 'auth/argument-error' }));
+    expect((await call(async () => member)).statusCode).toBe(401);
+  });
+
+  it('asks the app to retry when the signing keys cannot be fetched', async () => {
+    // The shape firebase-admin 14 really throws when Google is unreachable.
+    verifyIdToken.mockRejectedValue(Object.assign(
+      new Error('Error while making request: getaddrinfo ENOTFOUND www.googleapis.com. Error code: ENOTFOUND'),
+      { code: 'auth/argument-error' },
+    ));
+    expect((await call(async () => member)).statusCode).toBe(503);
+  });
+
   it('asks the app to retry when the database drops during the check', async () => {
     verifyIdToken.mockResolvedValue({ uid: 'firebase-uid' });
     const response = await call(async () => { throw new Error('terminating connection due to administrator command'); });

@@ -550,7 +550,9 @@ docker-compose -f docker-compose.hostinger.yml up --build
   `X-RateLimit-*` after route hooks, so the key's budget is set in `onSend`.
 - **Storage rules** are tested against the emulators by
   `.github/workflows/storage-rules.yml` (`scripts/test-storage-rules.mjs`);
-  that does not publish them.
+  that does not publish them. An upload onto an existing
+  path is evaluated as `create` (emulator; the docs call `update` metadata
+  only), so `create` must check ownership of `resource` too.
 - **`VITE_API_URL` is build-time**: an empty value or `localhost` in a production
   build breaks all `/api/*` calls (including video-metadata POST) only after
   deploy. Client falls back to page origin via `client/src/utils/apiBase.ts`;
