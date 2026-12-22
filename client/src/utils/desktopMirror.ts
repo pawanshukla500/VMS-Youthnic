@@ -112,10 +112,16 @@ export async function pruneDesktopMirror(ownerUid?: string): Promise<number> {
 // releases it ~75s after the last heartbeat (page idle / crash = auto-off).
 let holdTimer: ReturnType<typeof setInterval> | null = null;
 let holdWanted = false;
+// The packing page (recording) and the upload manager (pending files) both
+// report; the app is idle only when neither needs it.
+const holdSources = new Set<string>();
 
-export function setDesktopUploadActive(active: boolean): void {
+export function setDesktopUploadActive(wanted: boolean, source = 'packing'): void {
   const api = getDesktopApi();
   if (!api) return;
+  if (wanted) holdSources.add(source);
+  else holdSources.delete(source);
+  const active = holdSources.size > 0;
   holdWanted = active;
   try {
     api.setUploadActive(active);

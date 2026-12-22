@@ -20,6 +20,7 @@ import { buildPurgeStatements, buildPurgeCountStatements, purgeRetentionDays, ru
 import { cleanupDuplicateRecordings, summarizeDuplicateCleanup, DuplicateCleanupResult } from './db/duplicateRecordings';
 import { cleanupOversizedVideos, DEFAULT_OVERSIZED_THRESHOLD_MB, BYTES_PER_MB, summarizeOversizedCleanup } from './db/oversizedVideos';
 import { normalizeTracker } from './omsguru/mappers';
+import { attachMarketplaceSkus } from './marketplaceSku';
 import { resolveSyncCreds, maskToken } from './omsguru/sync';
 import { createOMSGuruClient } from './omsguru/client';
 import { clampInt, currentNightlyWindowStart, nextNightlyRunAt, skuStyleKey } from './omsguru/skuImages';
@@ -128,6 +129,7 @@ import { buildShareUrl, isShareToken, newShareToken, publicVideoView } from './v
 import dotenv from 'dotenv';
 import { registerIntegrationApi } from './integrationApi';
 import { ensurePackingSettingsTable, loadPackingSettings, registerPackingSettingsRoutes, DEFAULT_RECORDING_SECONDS_PER_ITEM } from './packingSettings';
+import { PACKING_EVIDENCE_SCHEMA, registerPackingEvidenceRoutes } from './packingEvidence';
 import { verifyUploadedObject } from './uploadVerification';
 import { ensureIntegrationTables } from './integrationSchema';
 
@@ -2348,6 +2350,8 @@ async function ensureRuntimeTables() {
     )
   `);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_omsguru_listings_org_oms_sku ON omsguru_listings (organization_id, oms_sku_id)`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_omsguru_listings_org_sku_key ON omsguru_listings (organization_id, sku_key)`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_omsguru_listings_org_match_key ON omsguru_listings (organization_id, match_key)`);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS omsguru_listing_sync_state (
       organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -2762,6 +2766,8 @@ async function ensureRuntimeTables() {
     )
   `);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_pending_storage_deletions_storage_path ON pending_storage_deletions(storage_path)`);
+  // Needs recording_sessions, video_assets and pending_storage_deletions.
+  await pool.query(PACKING_EVIDENCE_SCHEMA);
 }
 
 async function applyRetentionPoliciesForOrganization(
@@ -2865,6 +2871,7 @@ async function repairExistingVideoAssets() {
 server.register(async (protectedRoutes) => {
   protectedRoutes.addHook('onRequest', requireAuth);
   registerPackingSettingsRoutes(protectedRoutes, () => pool);
+  registerPackingEvidenceRoutes(protectedRoutes, () => pool, () => getStorage().bucket(firebaseStorageBucket) as any);
 
   // Single-use download tickets (see downloads.ts). A plain browser
   // navigation carries no login token, so the packing page button mints a
@@ -3335,7 +3342,16 @@ server.register(async (protectedRoutes) => {
       ]);
 
       let mapping = mappingRes.rows[0] || null;
-      const items = order ? await resolveItemImages(user.organization_id, order.items) : [];
+      // The packing station shows the marketplace SKU next to the master SKU;
+      // a lookup failure leaves it empty and never fails the scan.
+      let items: any[] = order ? await resolveItemImages(user.organization_id, order.items) : [];
+      if (order) {
+        const channel = { marketplace: order.marketplace, channelName: order.channel_name };
+        items = await attachMarketplaceSkus(pool, user.organization_id, channel, items).catch((err) => {
+          req.log.warn({ err }, '[order-context] marketplace SKU lookup failed');
+          return items;
+        });
+      }
       const fuzzyMatch = (!mapping && !order)
         ? await resolveScanTracking(user.organization_id, trackingId).catch(() => null)
         : null;

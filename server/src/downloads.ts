@@ -5,6 +5,8 @@ import fs from 'fs';
 import path from 'path';
 import { randomUUID } from 'crypto';
 
+export const STATION_INSTALLER_PREFIX = 'PVMS-Station-Setup-';
+
 export interface InstallerInfo {
   file: string;
   version: string;
@@ -30,6 +32,9 @@ export function findLatestInstaller(dir: string): InstallerInfo | null {
   let best: { info: InstallerInfo; mtimeMs: number } | null = null;
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.exe')) continue;
+    // The native station installer has its own update feed
+    // (station-latest.json) and never takes over this button.
+    if (entry.name.startsWith(STATION_INSTALLER_PREFIX)) continue;
     const full = path.join(dir, entry.name);
     let stat: fs.Stats;
     try {
@@ -128,5 +133,5 @@ export function isPublishableDownloadFile(name: unknown): boolean {
   if (path.basename(name) !== name) return false;
   if (name.startsWith('.')) return false;
   const lower = name.toLowerCase();
-  return lower.endsWith('.exe') || lower === 'latest.yml' || lower.endsWith('.blockmap');
+  return lower.endsWith('.exe') || lower === 'latest.yml' || lower === 'station-latest.json' || lower.endsWith('.blockmap');
 }

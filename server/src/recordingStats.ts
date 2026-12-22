@@ -3,7 +3,7 @@
 // JSONB column stays small and queryable.
 
 export interface RecordingStats {
-  mode: 'worker' | 'video-frame' | 'animation-frame' | 'unknown';
+  mode: 'worker' | 'video-frame' | 'animation-frame' | 'native' | 'unknown';
   frames: number;
   cameraFps: number;
   outputFps: number;
@@ -17,7 +17,8 @@ export interface RecordingStats {
   height: number;
 }
 
-const MODES = new Set(['worker', 'video-frame', 'animation-frame']);
+// 'native' = the Windows station app's own capture pipeline.
+const MODES = new Set(['worker', 'video-frame', 'animation-frame', 'native']);
 const LIMITS: Record<Exclude<keyof RecordingStats, 'mode'>, number> = {
   frames: 10_000_000,
   cameraFps: 240,

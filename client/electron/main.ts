@@ -7,12 +7,13 @@
 //   - close-to-tray so uploads keep running in the background
 //   - OS sleep hold while recording/uploading
 //   - auto-launch at login, single instance, auto-update
-import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, powerSaveBlocker, shell, protocol } from 'electron';
+import { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, powerSaveBlocker, powerMonitor, dialog, shell, protocol } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs';
 import { isSafeExternalUrl, isPathInsideDir, isTrustedRendererUrl } from './safeUrl';
+import { canInstallUpdateNow, createFileLogger } from './support';
 
 const APP_SCHEME = 'app';
 const APP_HOST = 'localhost';
@@ -32,6 +33,18 @@ protocol.registerSchemesAsPrivileged([
 let mainWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isQuitting = false;
+let updateReady = false;
+let startHidden = false;
+// Last time the page reported a recording or pending uploads.
+let lastBusyAt = Date.now();
+
+let logger: ReturnType<typeof createFileLogger> | null = null;
+function log(level: 'info' | 'warn' | 'error', source: string, message: string) {
+  logger ??= createFileLogger(path.join(app.getPath('userData'), 'logs'));
+  logger.write(level, source, message);
+  (level === 'info' ? console.log : console.warn)(`[${source}] ${message}`);
+}
+const errorText = (err: unknown) => (err instanceof Error ? err.stack || err.message : String(err));
 
 // ---------------------------------------------------------------------------
 // Disk mirror store
@@ -130,6 +143,7 @@ function registerMirrorIpc() {
       JSON.stringify({ ...(payload?.meta ?? {}), ownerUid, ext, size: data.byteLength, savedAt: new Date().toISOString() })
     );
     await fs.promises.rename(tmpPath, finalPath);
+    log('info', 'mirror', `saved ${id}.${ext} (${data.byteLength} bytes)`);
     return { path: finalPath, size: data.byteLength };
   });
 
@@ -216,8 +230,13 @@ function registerUploadHoldIpc() {
     } catch {
       return;
     }
-    if (payload?.active !== true) return;
+    if (payload?.active !== true) {
+      // The page says it is done: drop the hold now.
+      lastUploadHeartbeat = 0;
+      return;
+    }
     lastUploadHeartbeat = Date.now();
+    lastBusyAt = Date.now();
     if (sleepBlockerId === null) {
       sleepBlockerId = powerSaveBlocker.start('prevent-app-suspension');
     }
@@ -320,20 +339,52 @@ function createTray() {
   const icon = iconPath ? nativeImage.createFromPath(iconPath) : nativeImage.createEmpty();
   tray = new Tray(icon);
   tray.setToolTip(`PVMS Packing Station v${app.getVersion()} — uploads run in the background`);
-  tray.setContextMenu(
+  refreshTrayMenu();
+  tray.on('click', () => showWindow());
+}
+
+function refreshTrayMenu() {
+  tray?.setContextMenu(
     Menu.buildFromTemplate([
       { label: 'Open Packing Station', click: () => showWindow() },
-      { type: 'separator' },
       {
-        label: 'Quit (pending uploads stop)',
+        label: 'Open logs folder',
         click: () => {
-          isQuitting = true;
-          app.quit();
+          log('info', 'app', 'logs folder opened');
+          void shell.openPath(path.join(app.getPath('userData'), 'logs'));
         },
       },
+      ...(updateReady ? [{ label: 'Restart and update', click: () => void quitSafely(true) }] : []),
+      { type: 'separator' as const },
+      { label: 'Quit', click: () => void quitSafely(false) },
     ])
   );
-  tray.on('click', () => showWindow());
+}
+
+function isBusy(): boolean {
+  return Date.now() - lastUploadHeartbeat < 75_000;
+}
+
+// Quitting stops background uploads, so ask first while work is pending.
+async function quitSafely(installUpdate: boolean) {
+  if (isBusy()) {
+    const options = {
+      type: 'warning' as const,
+      buttons: ['Keep running', installUpdate ? 'Restart anyway' : 'Quit anyway'],
+      defaultId: 0,
+      cancelId: 0,
+      message: 'A recording or upload is still in progress.',
+      detail: 'Videos stay saved on this PC and upload the next time the app runs.',
+    };
+    const { response } = mainWindow && mainWindow.isVisible()
+      ? await dialog.showMessageBox(mainWindow, options)
+      : await dialog.showMessageBox(options);
+    if (response !== 1) return;
+  }
+  log('info', 'app', installUpdate ? 'restarting to install update' : 'quit from tray');
+  isQuitting = true;
+  if (installUpdate) autoUpdater.quitAndInstall(true, true);
+  else app.quit();
 }
 
 function createWindow() {
@@ -356,7 +407,10 @@ function createWindow() {
       // Hidden/minimized windows must keep uploading — never throttle them.
       backgroundThrottling: false,
     },
+    // Started at Windows sign-in: stay in the tray and just upload.
+    show: !startHidden,
   });
+  watchRenderer(mainWindow);
 
   // Let the shared SPA resolve the correct landing page after verifying role.
   if (!app.isPackaged) {
@@ -390,6 +444,49 @@ function createWindow() {
   });
 }
 
+// The page holds the upload queue: if it crashes or hangs, bring it back
+// (queued videos are on disk, an interrupted recording is recovered).
+function watchRenderer(window: BrowserWindow) {
+  let recentCrashes: number[] = [];
+  window.webContents.on('console-message', (event: any) => {
+    if (event.level === 'warning' || event.level === 'error') {
+      log(event.level === 'error' ? 'error' : 'warn', 'page', String(event.message));
+    }
+  });
+  window.webContents.on('render-process-gone', (_event, details) => {
+    log('error', 'page', `renderer gone: ${details.reason} (exit ${details.exitCode})`);
+    if (isQuitting || details.reason === 'clean-exit') return;
+    const now = Date.now();
+    recentCrashes = [...recentCrashes.filter((at) => now - at < 10 * 60_000), now];
+    if (recentCrashes.length > 3) {
+      log('error', 'page', 'renderer crashed repeatedly: not reloading again');
+      return;
+    }
+    setTimeout(() => { if (!window.isDestroyed()) window.webContents.reload(); }, 2000);
+  });
+  window.webContents.on('unresponsive', () => log('warn', 'page', 'renderer unresponsive'));
+  window.webContents.on('did-fail-load', (_event, code, description, url) => {
+    log('error', 'page', `load failed ${code} ${description} ${url}`);
+  });
+}
+
+// An update installed from the tray relaunches without arguments; this marker
+// keeps a window that was hidden from popping up on its own.
+function hiddenRestartMarker(): string {
+  return path.join(app.getPath('userData'), 'restart.hidden');
+}
+
+function consumeStartHidden(): boolean {
+  let marked = false;
+  try {
+    marked = Date.now() - fs.statSync(hiddenRestartMarker()).mtimeMs < 15 * 60_000;
+    fs.unlinkSync(hiddenRestartMarker());
+  } catch {
+    // No marker.
+  }
+  return marked || process.argv.includes('--hidden');
+}
+
 // Camera for recording. The app is video-only by policy and never requests
 // microphone access; everything else (notifications, etc.) stays denied.
 function registerPermissions() {
@@ -405,31 +502,64 @@ function registerPermissions() {
 }
 
 function configureAutoLaunch() {
+  // Dev runs would register electron.exe itself.
+  if (!app.isPackaged) return;
   try {
     const marker = path.join(app.getPath('userData'), 'autostart.configured');
-    if (!fs.existsSync(marker)) {
-      app.setLoginItemSettings({ openAtLogin: true, name: 'PVMS Packing Station' });
+    const hiddenMarker = path.join(app.getPath('userData'), 'autostart.hidden');
+    const firstRun = !fs.existsSync(marker);
+    // Older builds registered auto-start without --hidden. Re-register once,
+    // but never switch it back on for someone who turned it off.
+    const upgrade = !firstRun && !fs.existsSync(hiddenMarker) && app.getLoginItemSettings().openAtLogin;
+    if (firstRun || upgrade) {
+      app.setLoginItemSettings({ openAtLogin: true, name: 'PVMS Packing Station', args: ['--hidden'] });
       fs.writeFileSync(marker, new Date().toISOString());
     }
+    fs.writeFileSync(hiddenMarker, new Date().toISOString());
   } catch (err) {
-    console.warn('Auto-launch setup skipped:', err instanceof Error ? err.message : err);
+    log('warn', 'app', `auto-launch setup skipped: ${errorText(err)}`);
   }
 }
 
-async function setupAutoUpdater() {
+function setupAutoUpdater() {
   if (!app.isPackaged) return;
   try {
     autoUpdater.autoDownload = true;
     autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.on('update-available', (info) => log('info', 'update', `downloading ${info.version}`));
+    autoUpdater.on('error', (err) => log('warn', 'update', errorText(err)));
+    autoUpdater.on('update-downloaded', (info) => {
+      log('info', 'update', `${info.version} ready`);
+      updateReady = true;
+      refreshTrayMenu();
+    });
     const check = () => {
       autoUpdater.checkForUpdatesAndNotify().catch((err: unknown) => {
-        console.warn('Auto-update check skipped:', err instanceof Error ? err.message : err);
+        log('warn', 'update', `check skipped: ${errorText(err)}`);
       });
     };
     setTimeout(check, 30_000);
     setInterval(check, 6 * 3600 * 1000);
+    setInterval(() => {
+      const ready = canInstallUpdateNow({
+        updateReady,
+        lastBusyAt,
+        now: Date.now(),
+        windowVisible: Boolean(mainWindow?.isVisible()),
+        systemIdleSeconds: powerMonitor.getSystemIdleTime(),
+      });
+      if (!ready) return;
+      log('info', 'update', 'idle: installing now');
+      isQuitting = true;
+      try {
+        if (!mainWindow?.isVisible()) fs.writeFileSync(hiddenRestartMarker(), '');
+      } catch {
+        // Worst case the window shows after the restart.
+      }
+      autoUpdater.quitAndInstall(true, true);
+    }, 60_000);
   } catch (err) {
-    console.warn('Auto-update disabled:', err instanceof Error ? err.message : err);
+    log('warn', 'update', `auto-update disabled: ${errorText(err)}`);
   }
 }
 
@@ -446,20 +576,24 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
+  process.on('uncaughtException', (err) => log('error', 'main', errorText(err)));
+  process.on('unhandledRejection', (err) => log('error', 'main', errorText(err)));
   app.on('second-instance', () => showWindow());
   app.on('activate', () => showWindow());
 
   void app.whenReady().then(async () => {
     app.setAppUserModelId(APP_USER_MODEL_ID);
+    log('info', 'app', `start v${app.getVersion()} electron ${process.versions.electron}`);
     registerAppProtocol();
     registerMirrorIpc();
     registerUploadHoldIpc();
     registerPermissions();
+    startHidden = consumeStartHidden();
     createWindow();
     createTray();
     configureAutoLaunch();
     registerDeepLink();
-    await setupAutoUpdater();
+    setupAutoUpdater();
   });
 
   app.on('before-quit', () => {

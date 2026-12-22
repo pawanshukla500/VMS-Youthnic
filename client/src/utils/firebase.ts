@@ -1,7 +1,7 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { getAuth, connectAuthEmulator } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
+import { getStorage, connectStorageEmulator } from 'firebase/storage';
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
 
 const firebaseConfig = {
@@ -21,6 +21,15 @@ const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const db = getFirestore(app);
 export const storage = getStorage(app);
+
+// Local testing only: VITE_FIREBASE_EMULATOR_HOST=127.0.0.1 points Auth (9099)
+// and Storage (9199) at emulators. Any non-loopback value is ignored, so a
+// build can never be pointed at someone else's server.
+const emulatorHost = import.meta.env.VITE_FIREBASE_EMULATOR_HOST;
+if (emulatorHost === '127.0.0.1' || emulatorHost === 'localhost') {
+  connectAuthEmulator(auth, `http://${emulatorHost}:9099`, { disableWarnings: true });
+  connectStorageEmulator(storage, emulatorHost, 9199);
+}
 
 const recaptchaKey = import.meta.env.VITE_RECAPTCHA_KEY;
 

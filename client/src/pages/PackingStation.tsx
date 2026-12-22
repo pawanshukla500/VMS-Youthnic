@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { addRecording, updateActiveRecordingOrderContext, getPendingRecordings, getAllRecordings, appendRecordingChunk, getActiveRecordings, getRecordingChunks, clearActiveRecording, startRecordingSession, ensurePersistentStorage, pruneOrphanChunks, DB_BLOCKED_EVENT } from '../utils/videoQueue';
+import { capturePhoto, countQueuedPhotos, queueItemTick, queuePhoto, MAX_PHOTOS_PER_RECORDING, type EvidenceSession } from '../utils/packingEvidence';
 import { acquireUploadWorker, releaseUploadWorker } from '../utils/uploadWorkerHost';
 import { isDesktopApp } from '../utils/desktop';
 import { requestDesktopDownloadTicket, desktopDownloadFileUrl } from '../utils/desktopDownload';
@@ -267,6 +268,53 @@ export default function PackingStation() {
   
   const STATION_ID = stationId || station?.code || 'UNKNOWN';
   const PACKER_ID = currentUser?.email || 'UNKNOWN_PACKER';
+  // The latest recording: item ticks and photos are filed under it, also
+  // when they happen just after it stopped.
+  const evidenceSessionRef = useRef<EvidenceSession | null>(null);
+  const [photoCount, setPhotoCount] = useState(0);
+  const capturingPhotoRef = useRef(false);
+
+  const takePhoto = async () => {
+    const session = evidenceSessionRef.current;
+    const video = videoRef.current;
+    if (capturingPhotoRef.current || !video) return;
+    if (!session || !isRecording) {
+      toast.error('Scan a parcel first — photos are saved with its video.');
+      return;
+    }
+    capturingPhotoRef.current = true;
+    try {
+      if (await countQueuedPhotos(session.recordingId) >= MAX_PHOTOS_PER_RECORDING) {
+        toast.error(`This parcel already has ${MAX_PHOTOS_PER_RECORDING} photos.`);
+        return;
+      }
+      const blob = await capturePhoto(video, { stationId: STATION_ID, stationName, trackingId: session.trackingId });
+      if (!blob) throw new Error('the camera has no picture yet');
+      await queuePhoto(session, blob);
+      setPhotoCount((count) => count + 1);
+      playBeep();
+    } catch (err) {
+      console.error('Photo capture failed:', err);
+      playErrorBeep();
+      toast.error(`Photo not saved: ${err instanceof Error ? err.message : 'unknown error'}`);
+    } finally {
+      capturingPhotoRef.current = false;
+      focusScanInput();
+    }
+  };
+  const takePhotoRef = useRef(takePhoto);
+  takePhotoRef.current = takePhoto;
+
+  // F8 takes a photo without leaving the scan box (scanners never send it).
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'F8' || event.repeat) return;
+      event.preventDefault();
+      void takePhotoRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const activeUploadRecords = allRecordings.filter(record => record.status === 'uploading');
   const activeUploadProgress = activeUploadRecords.length > 0
     ? Math.round(
@@ -930,6 +978,14 @@ export default function PackingStation() {
     };
 
     mediaRecorderRef.current = mediaRecorder;
+    evidenceSessionRef.current = {
+      recordingId: sessionId,
+      trackingId: newTrackingId || 'UNKNOWN',
+      startedAt: captureStartedAt,
+      packerId: PACKER_ID,
+      organizationId: organizationId || (import.meta as any).env?.VITE_ORG_ID || undefined,
+    };
+    setPhotoCount(0);
     setIsRecording(true);
     setRecordingStartedAt(captureStartedAt);
     setRecordingLimit({ startedAt: captureStartedAt, limitSeconds: maxDurationSeconds, items: limitItems, itemsKnown, secondsPerItem });
@@ -1607,6 +1663,16 @@ export default function PackingStation() {
                 className="flex items-center justify-center gap-2 bg-critical text-on-error px-6 py-3 rounded-lg font-medium hover:opacity-90 transition-opacity shadow-sm min-w-[140px] disabled:opacity-40 disabled:cursor-not-allowed">
                 <span className="material-symbols-outlined text-body-sm">stop_circle</span>Stop
               </button>
+              <button
+                type="button"
+                onClick={() => void takePhoto()}
+                disabled={!isRecording}
+                title="Take a photo of this parcel (F8)"
+                className="flex items-center justify-center gap-2 bg-surface-container-low hover:bg-surface-container-high px-6 py-2 rounded-lg text-body-sm font-medium text-primary transition-colors border border-primary/20 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <span className="material-symbols-outlined text-body-sm">photo_camera</span>
+                Photo (F8){photoCount > 0 ? ` · ${photoCount}` : ''}
+              </button>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -1762,6 +1828,19 @@ export default function PackingStation() {
                                   key={`${index}-${item.sku}`}
                                   type="button"
                                   onClick={() => {
+                                    const session = evidenceSessionRef.current;
+                                    if (session && session.trackingId === (trackingId || 'UNKNOWN')) {
+                                      void queueItemTick(session, {
+                                        lineIndex: index,
+                                        sku: item.sku,
+                                        title: item.title || undefined,
+                                        quantity: Math.max(1, item.quantity || 1),
+                                        verified: !verified,
+                                      }).catch((err) => {
+                                        console.error('Item tick not saved:', err);
+                                        toast.error('This tick could not be saved on this PC.');
+                                      });
+                                    }
                                     setVerifiedSkus((prev) => {
                                       const next = new Set(prev);
                                       if (next.has(lineKey)) next.delete(lineKey);

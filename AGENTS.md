@@ -208,6 +208,38 @@ docker-compose -f docker-compose.hostinger.yml up --build
   A Meesho flyer bag (`isFlyerBarcode`: TP…, PKT…, FLY…, BAG…) is refused the
   same way, so a habit scan of the bag never cuts the parcel's video.
 
+## Packing photos and item ticks (`server/src/packingEvidence.ts`, `client/src/utils/packingEvidence.ts`)
+- F8 / Photo button saves a tagged JPEG; every item tick is stored with its
+  time and video offset. Both queue in IndexedDB (`packing_evidence`, DB v5)
+  and upload only after the video's metadata is saved. API: `STATION_API.md`.
+- Photos go through the API into `packing-images/` (no Storage rule change).
+  DB triggers delete them with their video and queue the files in
+  `pending_storage_deletions`: new delete paths need nothing extra.
+
+## Desktop shell (`client/electron/`)
+- Uploads run in the hidden tray app (no separate Windows service): auto-start
+  is `--hidden`, Quit asks first while busy, a crashed page reloads, and a
+  downloaded update installs itself when idle. Log: `userData/logs/pvms.log`.
+- Uploads that used up their attempts because the server was unreachable are
+  re-queued when it answers again (also after an app restart or sign-in), and
+  otherwise after `CONNECTIVITY_REVIVE_AFTER_MS` (`reviveConnectivityFailures`).
+
+## Native station app (`station/`, see `station/README.md`)
+- Windows packing app in C# / WPF on .NET Framework 4.8, built with the inbox
+  `csc.exe` (C# 5 syntax only) by `station/build.ps1`; no packages. `-Test`
+  runs `station/tests/Tests.cs`. Not the Electron app and not a browser shell.
+- It repeats the web packing rules (`src/Core/Rules.cs`): a change to scan
+  checks, item limits, retry policy or storage paths in `PackingStation.tsx` /
+  `client/src/utils` must be made there too.
+- `-TestHooks` adds a localhost control port for tests; the installer build
+  refuses it.
+- Release: bump `station/VERSION`, run the `Release station app` workflow. It
+  publishes to `/opt/pvms/downloads`, and installed stations update themselves.
+  The installer name prefix `PVMS-Station-Setup-` is excluded from the Electron
+  download button (`server/src/downloads.ts`).
+- Unsigned: Quick Heal quarantined the installer in testing (Dec 2026). Sign it,
+  or have station antivirus allow it, before rolling out.
+
 ## Order data: Forward Scan copy (no OMSGuru order calls from VMS)
 - VMS does NOT sync orders from OMSGuru any more (no auto-sync, no per-scan
   live lookups). Only SKU photos come from OMSGuru, nightly (next section).

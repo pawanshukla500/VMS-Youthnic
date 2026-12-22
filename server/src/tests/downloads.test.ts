@@ -113,3 +113,17 @@ describe('download tickets', () => {
     expect(consumeDownloadTicket(store, null, 1500)).toBe(false);
   });
 });
+
+describe('native station installer', () => {
+  it('has its own update manifest and never replaces the web download button', () => {
+    expect(isPublishableDownloadFile('station-latest.json')).toBe(true);
+    expect(isPublishableDownloadFile('other.json')).toBe(false);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'station-'));
+    fs.writeFileSync(path.join(dir, 'PVMS-Packing-Setup-1.0.0-x64.exe'), 'a');
+    fs.writeFileSync(path.join(dir, 'PVMS-Station-Setup-9.0.0.exe'), 'b');
+    const later = new Date(Date.now() + 60_000);
+    fs.utimesSync(path.join(dir, 'PVMS-Station-Setup-9.0.0.exe'), later, later);
+    expect(findLatestInstaller(dir)?.file).toBe('PVMS-Packing-Setup-1.0.0-x64.exe');
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});

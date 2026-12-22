@@ -1,0 +1,81 @@
+# Builds the PVMS Station installer (station/, native Windows app) and
+# publishes it to the VPS downloads directory. Installed stations read
+# /api/downloads/files/station-latest.json and update themselves when idle, so
+# running this rolls the new version out to every packing PC.
+#
+# Manual only. Bump station/VERSION first.
+name: Release station app
+
+on:
+  workflow_dispatch:
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure NSIS
+        shell: pwsh
+        run: |
+          $nsis = "${env:ProgramFiles(x86)}\NSIS"
+          if (-not (Test-Path "$nsis\makensis.exe")) { choco install nsis -y --no-progress }
+          $nsis | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Test and build the installer
+        shell: powershell
+        env:
+          VITE_API_URL: ${{ secrets.VITE_API_URL }}
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+        run: .\station\build.ps1 -Test -Installer
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pvms-station-installer
+          path: |
+            station/out/PVMS-Station-Setup-*.exe
+            station/out/station-latest.json
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pvms-station-installer
+          path: installer
+
+      - name: Copy to VPS downloads dir
+        env:
+          HOSTINGER_SSH_KEY: ${{ secrets.HOSTINGER_SSH_KEY }}
+          HOSTINGER_PASSWORD: ${{ secrets.HOSTINGER_PASSWORD }}
+          HOSTINGER_HOST: ${{ secrets.HOSTINGER_HOST }}
+          HOSTINGER_USER: ${{ secrets.HOSTINGER_USER }}
+          HOSTINGER_PORT: ${{ secrets.HOSTINGER_PORT || 22 }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          ssh-keyscan -p "$HOSTINGER_PORT" "$HOSTINGER_HOST" >> ~/.ssh/known_hosts
+          ssh_cmd=(ssh -p "$HOSTINGER_PORT" -o ConnectTimeout=15)
+          scp_cmd=(scp -P "$HOSTINGER_PORT" -o ConnectTimeout=15)
+          if [ -n "$HOSTINGER_SSH_KEY" ]; then
+            printf '%s\n' "$HOSTINGER_SSH_KEY" > ~/.ssh/hostinger_key && chmod 600 ~/.ssh/hostinger_key
+            ssh_cmd+=(-i ~/.ssh/hostinger_key -o BatchMode=yes)
+            scp_cmd+=(-i ~/.ssh/hostinger_key -o BatchMode=yes)
+          else
+            sudo apt-get update && sudo apt-get install -y sshpass
+            export SSHPASS="$HOSTINGER_PASSWORD"
+            ssh_cmd=(sshpass -e "${ssh_cmd[@]}")
+            scp_cmd=(sshpass -e "${scp_cmd[@]}")
+          fi
+          target="${HOSTINGER_USER}@${HOSTINGER_HOST}"
+          "${ssh_cmd[@]}" "$target" "mkdir -p /opt/pvms/downloads"
+          # The manifest goes last: it must never name a file that is not there yet.
+          "${scp_cmd[@]}" installer/PVMS-Station-Setup-*.exe "$target:/opt/pvms/downloads/"
+          "${scp_cmd[@]}" installer/station-latest.json "$target:/opt/pvms/downloads/"

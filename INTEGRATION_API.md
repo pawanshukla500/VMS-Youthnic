@@ -1,5 +1,7 @@
 # VMS integration API
 
+Packing stations and the desktop app use the [station API](STATION_API.md).
+
 ## Administration
 
 Log in as an **ADMIN**, then open **Settings → Manage API access**:

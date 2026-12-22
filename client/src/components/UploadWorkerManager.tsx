@@ -3,7 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { getApiBaseUrl } from '../utils/apiBase';
 import { acquireUploadWorker, releaseUploadWorker } from '../utils/uploadWorkerHost';
 import { getOrCreateUploadDeviceId } from '../utils/uploadDevice';
-import { pruneDesktopMirror, reconcileDesktopMirror } from '../utils/desktopMirror';
+import { pruneDesktopMirror, reconcileDesktopMirror, setDesktopUploadActive } from '../utils/desktopMirror';
 import { autoResumeFailedRecordings, getPendingRecordings } from '../utils/videoQueue';
 import { filterOwnedUploadRecords } from '../utils/uploadOwnership';
 
@@ -125,6 +125,9 @@ export default function UploadWorkerManager() {
         }
         const pending = await getPendingRecordings().catch(() => []);
         const owned = filterOwnedUploadRecords(pending, { email: userEmail, organizationId: orgIdRef.current });
+        // Desktop: a backlog keeps the PC awake and holds back app updates,
+        // whichever page is open.
+        setDesktopUploadActive(owned.length > 0, 'uploads');
         if (!cancelled && workerRef.current && owned.length > 0 && navigator.onLine) {
           await sendFreshIdentity('PROCESS_QUEUE', false);
         }
@@ -139,6 +142,7 @@ export default function UploadWorkerManager() {
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       cancelled = true;
+      setDesktopUploadActive(false, 'uploads');
       window.clearInterval(refreshInterval);
       window.clearInterval(autoRetryInterval);
       window.removeEventListener('online', kickQueue);

@@ -80,6 +80,18 @@ export function planUploadClaim(record: UploadClaimState, now = Date.now(), rand
   };
 }
 
+// Failures that say nothing about the recording: the server or the line was
+// down. A rejection (4xx, bad file, missing bytes) never matches.
+const CONNECTIVITY_ERROR = /failed to fetch|network|timed? ?out|stalled|offline|disconnected|interrupted|ECONN|retry-limit-exceeded|HTTP (502|503|504)|status (502|503|504)/i;
+
+export function isConnectivityFailure(error: unknown): boolean {
+  return typeof error === 'string' && CONNECTIVITY_ERROR.test(error);
+}
+
+// Without a seen outage, a connectivity failure is tried again this much later
+// (the storage host can be unreachable while the API still answers).
+export const CONNECTIVITY_REVIVE_AFTER_MS = 10 * 60_000;
+
 /** Exponential delay with bounded jitter between the permitted attempts. */
 export function getRetryDelayMs(retryCount: number, random = Math.random): number {
   const attemptIndex = Math.max(0, Math.floor(Number(retryCount) || 0) - 1);

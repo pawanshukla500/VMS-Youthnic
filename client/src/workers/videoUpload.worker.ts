@@ -1,12 +1,13 @@
 import { ref, uploadBytesResumable } from 'firebase/storage';
 import { storage, auth } from '../utils/firebase';
-import { getPendingRecordings, claimRecordingForUpload, isRecordingUploadLeaseCurrent, releaseRecordingUploadClaim, updateRecordingProgress, updateRecordingStatus, markRecordingCompleted, markRecordingFailed, forceRetryRecording, autoResumeFailedRecordings, saveRecordingUploadAttemptToken, VIDEO_BITRATE_BPS, sortOldestFirst } from '../utils/videoQueue';
+import { getPendingRecordings, claimRecordingForUpload, isRecordingUploadLeaseCurrent, releaseRecordingUploadClaim, updateRecordingProgress, updateRecordingStatus, markRecordingCompleted, markRecordingFailed, forceRetryRecording, autoResumeFailedRecordings, reviveConnectivityFailures, saveRecordingUploadAttemptToken, VIDEO_BITRATE_BPS, sortOldestFirst } from '../utils/videoQueue';
 import { isUsableVideoBlob, selectNextFifoRecord, MAX_RETRY_DELAY_MS } from '../utils/uploadRetryPolicy';
 import { createUploadAttemptToken } from '../utils/uploadDevice';
 import { advanceUploadIdentity, filterOwnedUploadRecords, isUploadAttemptCurrent, normalizeUploadWorkerIdentityPatch } from '../utils/uploadOwnership';
 import { waitForUploadTask } from '../utils/uploadStallGuard';
 import { fetchWithTimeout } from '../utils/uploadTimeout';
 import { getApiBaseUrl, normalizeApiBaseUrl } from '../utils/apiBase';
+import { flushPackingEvidence } from '../utils/packingEvidence';
 
 let isRunning = false;
 let queueRequestedWhileRunning = false;
@@ -17,6 +18,7 @@ const activeUploadAttemptFences = new Map<string, { generation: number; token: s
 const lastQueueStatusSentAt = new Map<string, number>();
 const lastQueueStatusFingerprint = new Map<string, string>();
 let queueTelemetryRunning = false;
+let serverWasUnreachable = false;
 let lastQueueTelemetryWarningAt = 0;
 let retryWakeTimer: ReturnType<typeof setTimeout> | null = null;
 let retryWakeAt = 0;
@@ -169,6 +171,9 @@ self.onmessage = async (e) => {
     updateWorkerIdentity({ orgId, userEmail });
     if (typeof rest.token === 'string') config.token = rest.token;
     config.apiUrl = normalizeApiBaseUrl(config.apiUrl) || getApiBaseUrl();
+    // App start or sign-in: an outage may have come and gone unseen, so the
+    // first answer from the server re-queues what it had blocked.
+    serverWasUnreachable = true;
     await auth.authStateReady();
     if (config.orgId) {
       try {
@@ -318,6 +323,12 @@ async function syncQueueTelemetry() {
         break;
       }
       if (!response.ok) throw new Error(`queue status HTTP ${response.status}`);
+      const revived = await reviveConnectivityFailures(syncConfig.userEmail, syncConfig.orgId, serverWasUnreachable);
+      serverWasUnreachable = false;
+      if (revived > 0) {
+        console.warn(`Server reachable again: re-queued ${revived} upload(s)`);
+        void processQueue();
+      }
       const result = await response.json() as { commands?: Array<{ commandId?: string; recordingId?: string }> };
       if (!isUploadIdentityCurrent(syncGeneration, syncConfig, {
         packerId: syncConfig.userEmail,
@@ -374,6 +385,7 @@ async function syncQueueTelemetry() {
       if (requeued) void processQueue();
     }
   } catch (error) {
+    serverWasUnreachable = true;
     const now = Date.now();
     if (now - lastQueueTelemetryWarningAt >= 60_000) {
       lastQueueTelemetryWarningAt = now;
@@ -393,6 +405,7 @@ async function processQueue() {
       await locker.request('vms-upload-queue', { ifAvailable: true }, async (lock: unknown) => {
         if (!lock) return false;
         await drainQueue(true);
+        await drainEvidence();
         return true;
       });
       return;
@@ -401,6 +414,28 @@ async function processQueue() {
     }
   }
   await drainQueue(false);
+  await drainEvidence();
+}
+
+// Photos and item ticks follow their video once its metadata is saved.
+let isFlushingEvidence = false;
+async function drainEvidence() {
+  if (isFlushingEvidence || isRunning || !navigator.onLine) return;
+  if (!config.apiUrl || !config.token || !config.orgId || !config.userEmail) return;
+  isFlushingEvidence = true;
+  const jobConfig = { ...config };
+  const jobGeneration = identityGeneration;
+  try {
+    const result = await flushPackingEvidence(
+      { apiUrl: jobConfig.apiUrl, token: jobConfig.token, email: jobConfig.userEmail, organizationId: jobConfig.orgId },
+      () => jobGeneration === identityGeneration,
+    );
+    if (result === 'auth') postMessage({ type: 'AUTH_REQUIRED', payload: { reason: 'packing-evidence' } });
+  } catch (err) {
+    console.warn('Packing photo/tick upload will retry:', err instanceof Error ? err.message : err);
+  } finally {
+    isFlushingEvidence = false;
+  }
 }
 
 async function drainQueue(heldExclusiveWebLock = false) {
