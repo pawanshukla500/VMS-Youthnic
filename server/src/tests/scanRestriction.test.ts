@@ -117,6 +117,11 @@ describe('uploads of refused parcels', () => {
     expect(decideScanBlock(['FMPP1234567890'], [placeholder])?.marketplace).toBe('Flipkart');
   });
 
+  it('never pairs one marketplace with another one\'s account', () => {
+    const rows = [order('ETHNIC JUNCTION - Flipkart'), order('VB EXPORT - Myntra PPMP')];
+    expect(decideScanBlock(['SF1234567890'], rows)).toMatchObject({ marketplace: 'Flipkart', account: 'ETHNIC JUNCTION' });
+  });
+
   it('takes the re-send of a video that is already saved', async () => {
     expect(await refuseUpload(db([], true), ORG, upload(SINCE + 1000), SINCE + hours(500))).toBeNull();
   });

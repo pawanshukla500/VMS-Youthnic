@@ -14,6 +14,7 @@ export function ScanBlockedAlert({ code, block, recorded, onClose }: {
     <div
       role="alert"
       aria-labelledby="scan-blocked-title"
+      aria-describedby="scan-blocked-reason"
       className="fixed inset-0 z-[76] flex items-center justify-center p-4 bg-black/60 overflow-y-auto"
       onMouseDown={(e) => {
         e.preventDefault();
@@ -23,12 +24,12 @@ export function ScanBlockedAlert({ code, block, recorded, onClose }: {
       <div className="w-full max-w-lg rounded-2xl bg-surface-card border-4 border-critical shadow-2xl max-h-[calc(100dvh-2rem)] flex flex-col overflow-hidden my-auto">
         <div className="bg-critical text-white px-5 py-3 flex items-center gap-3">
           <span className="material-symbols-outlined text-[32px]" aria-hidden="true">block</span>
-          <p className="text-xl font-extrabold uppercase tracking-wide leading-tight">
+          <p id="scan-blocked-title" className="text-xl font-extrabold uppercase tracking-wide leading-tight">
             {block.account ? `${block.account} · ${block.marketplace}` : block.marketplace}
           </p>
         </div>
         <div className="p-5 space-y-3 overflow-y-auto min-h-0">
-          <p id="scan-blocked-title" className="text-lg font-bold text-on-surface">{block.message}</p>
+          <p id="scan-blocked-reason" className="text-lg font-bold text-on-surface">{block.message}</p>
           <p className="font-technical text-lg font-bold text-on-surface break-all bg-surface-container rounded-lg px-3 py-2">{code}</p>
           <p className="text-xs text-on-surface-variant">
             {recorded

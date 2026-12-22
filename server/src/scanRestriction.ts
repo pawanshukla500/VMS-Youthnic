@@ -88,8 +88,9 @@ export function decideScanBlock(
     const names = [record.marketplace, record.channel_marketplace, record.channel_name];
     const found = names.map(platformFromName).find(Boolean) ?? null;
     if (found) {
-      platform = found;
-      account = account ?? accountFrom(record.channel_name);
+      // Marketplace and account must come from the same platform's records.
+      platform = platform ?? found;
+      if (found === platform) account = account ?? accountFrom(record.channel_name);
     } else if ([record.marketplace, record.channel_marketplace].some(isMarketplaceName)) {
       namesAnother = true;
     }
