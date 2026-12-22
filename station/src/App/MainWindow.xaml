@@ -116,6 +116,14 @@
                       CornerRadius="8" Padding="12,5" Visibility="Collapsed">
                 <TextBlock x:Name="RecText" Foreground="White" FontWeight="Bold" FontFamily="Consolas" FontSize="16"/>
               </Border>
+              <Border x:Name="BlockedScan" VerticalAlignment="Center" Margin="12" Background="#BA1A1A" CornerRadius="12" Padding="22,18" Visibility="Collapsed">
+                <StackPanel>
+                  <TextBlock x:Name="BlockedTitle" Foreground="White" FontSize="24" FontWeight="Bold" TextWrapping="Wrap"/>
+                  <TextBlock x:Name="BlockedMessage" Foreground="White" FontSize="20" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                  <TextBlock x:Name="BlockedCode" Foreground="White" FontFamily="Consolas" FontSize="18" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                  <TextBlock Text="Nothing was recorded for this parcel. Scan the next one." Foreground="White" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                </StackPanel>
+              </Border>
               <Border x:Name="WrongScan" VerticalAlignment="Bottom" Margin="12" Background="#BA1A1A" CornerRadius="12" Padding="18,14" Visibility="Collapsed">
                 <StackPanel>
                   <TextBlock Text="Wrong barcode scanned" Foreground="White" FontSize="22" FontWeight="Bold"/>

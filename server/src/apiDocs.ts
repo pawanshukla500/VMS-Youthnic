@@ -25,6 +25,8 @@ export interface DocRoute {
   requestType?: string;
   responseType?: string;
   note?: string;
+  /** Requests allowed; the default follows from the auth kind. */
+  rate?: string;
 }
 
 const r = (method: DocRoute['method'], path: string, auth: DocAuth, summary: string, extra: Partial<DocRoute> = {}): DocRoute =>
@@ -32,7 +34,9 @@ const r = (method: DocRoute['method'], path: string, auth: DocAuth, summary: str
 
 const ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const DEVICE = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-const TRACKING = 'SF4729054594FPL';
+const TRACKING = 'SF0000000001FPL';
+/** One row of the upload queue as a station reports it. */
+const REPORT = (status: string) => ({ id: ID, trackingId: TRACKING, status, retryCount: 0, uploadProgress: 0, sizeBytes: 5000000, timestamp: 1798000000000 });
 const page = { limit: 'Page size.', offset: 'Rows to skip.' };
 const scan = { trackingId: 'Scanned tracking id (required).' };
 const videoFilters = { search: 'Tracking or order id.', station: 'Station code or id.', reviewStatus: 'none, disputed or resolved.', marketplace: 'Marketplace name.' };
@@ -43,46 +47,54 @@ export const API_ROUTES: DocRoute[] = [
     response: { user_id: ID, organization_id: ID, role: 'PACKER', station: { id: ID, code: 'PACK-01', name: 'Table 1' },
       packing: { autoFlyerScan: false, recordingSecondsPerItem: 30 }, claimsUpdated: false, serverTimeMs: 1798000000000 },
     note: 'serverTimeMs is what recordings are stamped with. When claimsUpdated is true, refresh the ID token before uploading.' }),
-  r('PUT', '/api/users/me', 'user', 'Change the own display name', { body: { name: 'Asha' } }),
-  r('GET', '/api/packing-settings', 'user', 'Recording seconds allowed per item'),
+  r('PUT', '/api/users/me', 'user', 'Change the own display name', { body: { name: 'Asha' }, response: { success: true } }),
+  r('GET', '/api/packing-settings', 'user', 'Recording seconds allowed per item', { response: { recordingSecondsPerItem: 30, updatedAt: null } }),
   r('PUT', '/api/admin/packing-settings', 'admin', 'Set recording seconds per item (5 to 600)', { body: { recordingSecondsPerItem: 30 } }),
 
   // ------------------------------------------------------------- scanning
   r('GET', '/api/order-context/resolve', 'user', 'Order, SKU lines and photos for a scanned parcel', {
     query: scan,
-    response: { trackingId: TRACKING, scannedTrackingId: TRACKING, canonicalTrackingId: TRACKING, matchKind: 'exact', candidates: [TRACKING] },
-    note: 'A partial scan links only when exactly one shipment matches.' }),
+    response: { scanBlock: null, trackingId: TRACKING, scannedTrackingId: TRACKING, canonicalTrackingId: TRACKING, matchKind: 'exact', candidates: [TRACKING] },
+    note: 'A partial scan links only when exactly one shipment matches. scanBlock is null, or {code: "scan_blocked", marketplace, account, message}: show the message and record nothing (Flipkart and Myntra parcels).' }),
   r('GET', '/api/order-mappings/resolve', 'user', 'Order id and marketplace for a tracking id', {
     query: scan,
-    response: { mapping: { tracking_id: TRACKING, order_id: 'FN6042808575', marketplace: 'Ajio' }, source: 'mapping', matchKind: 'exact', candidates: [TRACKING] } }),
+    note: 'scanBlock as in /api/order-context/resolve.',
+    response: { scanBlock: null, mapping: { tracking_id: TRACKING, order_id: 'FN0000000001', marketplace: 'Ajio' }, source: 'mapping', matchKind: 'exact', candidates: [TRACKING] } }),
 
   // ------------------------------------------------------------- recording upload
   r('POST', '/api/video-upload-queue/attempt', 'user', 'Register an upload attempt before sending the file', {
-    body: { deviceId: DEVICE, uploadAttemptGeneration: 1, uploadAttemptToken: ID, recording: { id: ID, trackingId: TRACKING } },
-    errors: { '409': 'A newer attempt exists for this recording.' } }),
+    body: { deviceId: DEVICE, uploadAttemptGeneration: 1, uploadAttemptToken: ID, recording: REPORT('uploading') },
+    response: { ok: true, uploadAttemptGeneration: 1 },
+    errors: { '409': 'A newer attempt exists for this recording.', '422': 'code scan_blocked: a Flipkart or Myntra parcel. Do not retry; pack it in the Flipkart VMS application.' } }),
   r('POST', '/api/videos/upload', 'user', 'Save a recording after its file reached Storage', {
     body: { id: ID, trackingId: TRACKING, timestamp: 1798000000000, endedAt: 1798000030000, duration: 30, stationId: 'PACK-01', stationName: 'Table 1',
       timeSource: 'server', items: [{ sku: 'KURTA_XL', marketplaceSku: 'KURTA_XL_AI', quantity: 2 }],
       storagePath: `packing-videos/{organizationId}/2026/12/22/ORDER1/${ID}.mp4`, mimeType: 'video/mp4', sizeBytes: 5000000,
       md5: 'rL0Y20zC+Fzt72VPzMSk2A==', width: 2560, height: 1440, fps: 30, videoBitrate: 5000000, deviceId: DEVICE,
       uploadAttemptGeneration: 1, uploadAttemptToken: ID },
-    errors: { '409': 'File missing, wrong size, wrong MD5 or owner, or a newer attempt exists. Upload again.', '503': 'Storage could not be checked. Retry.' },
+    response: { success: true, id: ID },
+    errors: { '409': 'File missing, wrong size, wrong MD5 or owner, or a newer attempt exists. Upload again.', '503': 'Storage or the marketplace rule could not be checked. Retry.', '422': 'code scan_blocked: a Flipkart or Myntra parcel. Do not retry; pack it in the Flipkart VMS application.' },
     note: 'Safe to send twice. Delete the local file only after a 2xx answer.' }),
   r('POST', '/api/video-upload-queue/sync', 'user', 'Report the station queue and receive retry commands', {
-    body: { deviceId: DEVICE, recordings: [{ id: ID, trackingId: TRACKING, status: 'pending', retryCount: 0 }] } }),
+    body: { deviceId: DEVICE, recordings: [REPORT('pending')] },
+    response: { ok: true, commands: [{ commandId: ID, recordingId: ID }] } }),
   r('POST', '/api/video-upload-queue/commands/ack', 'user', 'Acknowledge a retry command', {
-    body: { commandId: ID, deviceId: DEVICE, result: 'accepted' } }),
+    body: { commandId: ID, deviceId: DEVICE, result: 'accepted' }, response: { ok: true },
+    errors: { '404': 'The retry command was not found or has expired.' } }),
   r('POST', '/api/recordings/:id/item-events', 'user', 'Item ticks with time and video offset', {
     body: { events: [{ id: ID, lineIndex: 0, sku: 'KURTA_XL', quantity: 2, verified: true, at: 1798000004200, offsetMs: 4200 }] },
+    response: { success: true, saved: 1 },
     errors: { '404': 'code recording_not_found: the video is not saved yet (retry after its upload) or was deleted.' } }),
   r('POST', '/api/recordings/:id/images', 'user', 'Packing photo (JPEG up to 2 MB)', {
-    requestType: 'multipart/form-data', query: { imageId: 'UUID of the photo (required).', capturedAt: 'Time in ms.', offsetMs: 'Position in the video.' },
+    requestType: 'multipart/form-data', query: { imageId: 'UUID of the photo (required).', capturedAt: 'Time in ms (required).', offsetMs: 'Position in the video.' },
+    response: { success: true },
     errors: { '404': 'code recording_not_found: the video is not saved yet (retry after its upload) or was deleted.',
       '409': 'The recording already has 12 photos, or the image id is used. Do not retry.', '413': 'Photo too large.' } }),
   r('GET', '/api/recordings/:id/evidence', 'manager', 'Photos and item ticks of a recording'),
 
   // ------------------------------------------------------------- live monitoring
   r('POST', '/api/station/heartbeat', 'user', 'Station status report (every 15 s and on change)', {
+    rate: '90 per minute per signed-in account',
     body: { deviceId: DEVICE, deviceName: 'PACK-PC-1', version: '1.0.0', stationCode: 'PACK-01', stationName: 'Table 1', timeVerified: true,
       recording: { trackingId: TRACKING, startedAt: 1798000000000, limitSeconds: 60 }, uploads: { pending: 1, failed: 0, progress: 40 },
       system: { cpuPercent: 22, ramTotalMb: 4000, ramUsedMb: 2100, diskFreeMb: 90000 },
@@ -94,6 +106,7 @@ export const API_ROUTES: DocRoute[] = [
     query: { deviceId: 'Station installation id (required).' }, responseType: 'text/event-stream',
     response: 'data: {"type":"preview","on":true}', errors: { '409': 'Another account is using this device.', '429': 'This account already reports for 20 devices.' } }),
   r('POST', '/api/station/preview', 'user', 'One low-resolution preview frame (JPEG up to 150 KB)', {
+    rate: '240 per minute per signed-in account',
     requestType: 'multipart/form-data', query: { deviceId: 'Station installation id (required).' }, response: { watching: true },
     errors: { '409': 'Another account is using this device.', '413': 'Frame too large.', '415': 'Not a JPEG.' } }),
   r('GET', '/api/admin/station-monitor', 'manager', 'Every station with its last report', {
@@ -120,10 +133,10 @@ export const API_ROUTES: DocRoute[] = [
   r('GET', '/api/videos/:id/share', 'manager', 'Public link state'),
   r('POST', '/api/videos/:id/share', 'manager', 'Create the public link', { response: { active: true, url: 'https://vms.youthnic.shop/share/<token>' } }),
   r('DELETE', '/api/videos/:id/share', 'manager', 'Revoke the public link'),
-  r('GET', '/api/public/videos/:token', 'public', 'Video behind a public link (10-minute URL)', { response: { url: 'https://storage.googleapis.com/...', expiresAt: '2026-12-22T10:10:00.000Z', mimeType: 'video/mp4' } }),
+  r('GET', '/api/public/videos/:token', 'public', 'Video behind a public link (10-minute URL)', { rate: '60 per minute per IP address', errors: { '404': 'The link was revoked, or the video deleted.' }, response: { url: 'https://storage.googleapis.com/...', expiresAt: '2026-12-22T10:10:00.000Z', mimeType: 'video/mp4' } }),
 
   // ------------------------------------------------------------- order data
-  r('POST', '/api/admin/order-mappings/import', 'manager', 'Import order mappings', { body: { rows: [{ trackingId: TRACKING, orderId: 'FN6042808575', marketplace: 'Ajio' }] } }),
+  r('POST', '/api/admin/order-mappings/import', 'manager', 'Import order mappings', { body: { rows: [{ trackingId: TRACKING, orderId: 'FN0000000001', marketplace: 'Ajio' }] } }),
   r('POST', '/api/admin/order-mappings/reconcile', 'manager', 'Apply mappings to existing recordings'),
   r('GET', '/api/admin/order-mappings', 'manager', 'Imported mappings', { query: { search: 'Tracking or order id.', marketplace: 'Marketplace.', limit: '1 to 500 (default 100).' } }),
   r('GET', '/api/admin/recordings/unmapped', 'manager', 'Recordings without order details', { query: { search: 'Tracking id.', stage: 'Processing stage.', limit: '1 to 500 (default 100).' } }),
@@ -203,11 +216,11 @@ export const API_ROUTES: DocRoute[] = [
   r('GET', '/api/admin/integrations/usage', 'admin', 'API usage log', { query: page }),
 
   // ------------------------------------------------------------- downloads, jobs, health
-  r('GET', '/api/downloads/info', 'user', 'Published desktop installer'),
+  r('GET', '/api/downloads/info', 'user', 'Published desktop installer', { response: { available: true, file: 'PVMS-Packing-Setup-1.0.0-x64.exe', version: '1.0.0', sizeBytes: 143568156, updatedAt: '2026-12-22T10:00:00.000Z' } }),
   r('GET', '/api/downloads/latest', 'user', 'Redirect to the installer', { responseType: 'application/octet-stream' }),
-  r('POST', '/api/downloads/ticket', 'user', 'One-time download ticket'),
-  r('GET', '/api/downloads/file', 'public', 'Download with a ticket', { query: { t: 'Ticket.' }, responseType: 'application/octet-stream' }),
-  r('GET', '/api/downloads/files/:file', 'public', 'Update feed files', { responseType: 'application/octet-stream' }),
+  r('POST', '/api/downloads/ticket', 'user', 'One-time download ticket', { response: { ticket: ID, expiresIn: 60 }, errors: { '404': 'No desktop installer is published.' } }),
+  r('GET', '/api/downloads/file', 'public', 'Download with a ticket', { rate: '30 per minute per IP address', query: { t: 'Ticket.' }, responseType: 'application/octet-stream' }),
+  r('GET', '/api/downloads/files/:file', 'public', 'Update feed files', { rate: '30 per minute per IP address', responseType: 'application/octet-stream' }),
   r('POST', '/api/jobs/ajio-wfr', 'job', 'Scheduled CCTV replies', { query: { dryRun: '1 to skip sending.', limit: 'Max requests.', organizationId: 'One organization.' } }),
   r('POST', '/api/jobs/order-mappings/reconcile', 'job', 'Scheduled mapping reconcile'),
   r('POST', '/api/jobs/retention-purge', 'job', 'Scheduled retention purge'),
@@ -216,10 +229,19 @@ export const API_ROUTES: DocRoute[] = [
   r('POST', '/api/jobs/omsguru-sync', 'job', 'Old name of the order copy job'),
   r('POST', '/api/jobs/shopify-sync', 'job', 'Scheduled Shopify copy'),
   r('POST', '/api/jobs/daily-report', 'job', 'Send the daily report mail', { query: { date: 'YYYY-MM-DD (IST).', dryRun: '1 to skip sending.', organizationId: 'One organization.' } }),
-  r('GET', '/api/openapi.json', 'user', 'This document, limited to what the account may call'),
-  r('GET', '/health/live', 'public', 'Process is up'),
-  r('GET', '/health/ready', 'public', 'Database and Storage are reachable', { errors: { '503': 'A dependency is down.' } }),
+  r('GET', '/api/openapi.json', 'user', 'This document, limited to what the account may call', { response: { openapi: '3.0.3', info: { title: 'VMS API (web and station apps)' }, paths: {} } }),
+  r('GET', '/api/public/openapi.json', 'public', 'The public API reference (no administrator or job routes)', { rate: '60 per minute per IP address', response: { openapi: '3.0.3', info: { title: 'VMS API reference' }, paths: {} } }),
+  r('GET', '/health/live', 'public', 'Process is up', { rate: 'Not limited', response: { status: 'OK' } }),
+  r('GET', '/health/ready', 'public', 'The database is reachable', { rate: 'Not limited', response: { status: 'OK', services: { db: 'OK' } }, errors: { '503': 'The database is down.' } }),
 ];
+
+const DEFAULT_RATE: Record<DocAuth, string> = {
+  public: '300 per minute per IP address',
+  user: '300 per minute per signed-in account',
+  manager: '300 per minute per signed-in account',
+  admin: '300 per minute per signed-in account',
+  job: '10 per minute per IP address',
+};
 
 const AUTH_TEXT: Record<DocAuth, string> = {
   public: 'No login.',
@@ -256,6 +278,7 @@ export function staffOpenApi(visible: (auth: DocAuth) => boolean = () => true) {
       tags: [route.path.split('/')[2] === 'admin' ? 'admin' : route.path.split('/')[2] ?? 'health'],
       summary: route.summary,
       description: [AUTH_TEXT[route.auth], route.note].filter(Boolean).join(' '),
+      'x-rate-limit': route.rate ?? DEFAULT_RATE[route.auth],
       security: route.auth === 'public' ? [] : [route.auth === 'job' ? { JobSecret: [] } : { FirebaseIdToken: [] }],
       parameters,
       responses: Object.fromEntries([

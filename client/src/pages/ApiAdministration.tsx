@@ -196,7 +196,7 @@ function ApiDocs() {
       link.href = objectUrl; link.download = 'vms-station-openapi.json'; link.click(); URL.revokeObjectURL(objectUrl);
     } catch (err) { setStaffSpecError(err instanceof Error ? err.message : 'Download failed'); }
   }
-  const examples: Record<string, string> = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', trackingId: 'SF4729054594FPL', orderId: 'FN6042808575', limit: '25', offset: '0', marketplace: 'Ajio' };
+  const examples: Record<string, string> = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', trackingId: 'SF0000000001FPL', orderId: 'FN0000000001', limit: '25', offset: '0', marketplace: 'Ajio' };
   const sampleParams = operation?.parameters || [];
   let examplePath = selected.replace(/\{(\w+)\}/g, (_match, name) => encodeURIComponent(values[name] || examples[name] || 'value'));
   const query = new URLSearchParams();
@@ -224,12 +224,13 @@ function ApiDocs() {
     <section className={panel}><h2 className="text-lg font-semibold">Integration API documentation</h2>
       {error && <p role="alert">Could not load OpenAPI. <button className={button} onClick={() => void mutate()}>Retry documentation</button></p>}
       {!spec && !error && <p>Loading documentation…</p>}
+      <p>Developers without a VMS account can read the same reference at <a className="font-semibold text-primary underline" href="/docs/api" target="_blank" rel="noopener">/docs/api</a>. It holds examples only: no records and no keys.</p>
       <p>{spec?.info.description}</p>
       <p>Send <code>X-API-Key: YOUR_API_KEY</code> over HTTPS. Generate keys in the API Keys tab. A key is never a Firebase login token.</p>
       <h3 className="font-semibold">Find a video by tracking ID or order ID</h3>
       <ol className="list-decimal pl-6 space-y-2">
         <li>Grant videos:list, videos:read and videos:playback to the integration.</li>
-        <li>Call <code className="break-all">GET /api/v1/videos?trackingId=SF4729054594FPL</code> or <code className="break-all">GET /api/v1/videos?orderId=FN6042808575</code>.</li>
+        <li>Call <code className="break-all">GET /api/v1/videos?trackingId=SF0000000001FPL</code> or <code className="break-all">GET /api/v1/videos?orderId=FN0000000001</code>.</li>
         <li>Read the video ID in <code>data[].id</code>, then call <code className="break-all">GET /api/v1/videos/VIDEO_ID/playback</code>. Use <code>data.url</code> before <code>data.expiresAt</code>.</li>
         <li>Advance offset by limit while pagination.hasMore is true. Split large searches into date ranges; offset is capped at 10,000. Concurrent additions may shift offset pages.</li>
       </ol>
@@ -263,6 +264,7 @@ function ApiDocs() {
       <label>Endpoint<select className={field} value={selected} onChange={e => { setSelected(e.target.value); setValues({}); setResult(''); }}>
         {Object.entries(spec.paths).map(([path, value]: [string, any]) => <option value={path} key={path}>GET {path} · {value.get.summary}</option>)}</select></label>
       <p>{operation?.description}</p><code className="block break-all">GET {url}</code>
+      <p>Rate limit: the key’s own limit per minute (60 unless changed when the key is created). Past it the answer is 429 with Retry-After.</p>
       <div className="grid gap-4 md:grid-cols-2">{sampleParams.map((p: any) => <label key={p.name}>{p.name} {p.required ? '(required)' : '(optional)'}
         <input className={field} value={values[p.name] || ''} onChange={e => setValues(v => ({ ...v, [p.name]: e.target.value }))} />
         <span className="text-sm text-secondary">{p.in} · {p.schema.type}{p.schema.format ? ` · ${p.schema.format}` : ''}

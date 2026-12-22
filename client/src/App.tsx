@@ -27,6 +27,7 @@ const SyncedOrders = lazy(() => import('./pages/SyncedOrders'));
 const PublicVideo = lazy(() => import('./pages/PublicVideo'));
 const AjioWfr = lazy(() => import('./pages/AjioWfr'));
 const Docs = lazy(() => import('./pages/Docs'));
+const ApiReference = lazy(() => import('./pages/ApiReference'));
 const LiveStations = lazy(() => import('./pages/LiveStations'));
 
 function ErrorFallback({ error, resetErrorBoundary }: any) {
@@ -80,6 +81,8 @@ export default function App() {
               <Route path="/share/:token" element={<PublicVideo />} />
               {/* Public: the user guide (no operational data). */}
               <Route path="/docs" element={<Docs />} />
+              {/* Public: the API reference (examples only, no data). */}
+              <Route path="/docs/api" element={<ApiReference />} />
               
               {/* Protected Routes with Sidebar */}
               <Route path="/" element={<ProtectedLayout><Dashboard /></ProtectedLayout>} />

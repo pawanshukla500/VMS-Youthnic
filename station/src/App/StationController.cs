@@ -75,6 +75,7 @@ namespace Pvms.Station.App
         public event Action<string, bool> Toast;            // message, is error
         public event Action<string, string> WrongScan;      // code, reason
         public event Action<OrderContext> ConfirmShipment;
+        public event Action<string, ScanBlock> Blocked;    // code, why
         public event Action<ParcelSummary> MultiItem;
         public event Action<Sound> Play;
         public event Action DismissPrompts;
@@ -189,7 +190,8 @@ namespace Pvms.Station.App
                 return;
             }
             Dismiss();
-            Raise(Sound.Scan);
+            // A barcode that looks like Flipkart / Myntra is asked about before it gets the "ok" beep.
+            if (ScanBlock.FromShape(verdict.Code) == null) Raise(Sound.Scan);
             int number = ++scanNumber;
             scanClock = Stopwatch.StartNew();
             await transitions.WaitAsync();
@@ -210,19 +212,25 @@ namespace Pvms.Station.App
 
         private async Task Open(string code, int number)
         {
-            if (Active != null)
+            if (Active != null && (ScanRules.IsDuplicate(Active.Record.TrackingId, code) || ScanRules.IsDuplicate(Active.Record.ScannedTrackingId, code)))
             {
-                if (ScanRules.IsDuplicate(Active.Record.TrackingId, code) || ScanRules.IsDuplicate(Active.Record.ScannedTrackingId, code))
-                {
-                    Say("Already recording this tracking ID.", false);
-                    return;
-                }
-                await StopRecording(null);
+                Say("Already recording this tracking ID.", false);
+                return;
             }
+            OrderContext context = null;
+            if (ScanBlock.FromShape(code) != null)
+            {
+                // Asked first: a refused parcel leaves the current recording running.
+                context = await Resolve(code);
+                if (context.Block != null) { RefuseScan(code, context.Block); return; }
+                Raise(Sound.Scan);
+            }
+            if (Active != null) await StopRecording(null);
             ClearParcel();
             Resolving = true;
             Notify();
-            OrderContext context = await Resolve(code);
+            if (context == null) context = await Resolve(code);
+            if (context.Block != null) { RefuseScan(code, context.Block); return; }
             if (number != scanNumber) return; // a newer scan is waiting
             if (context.NeedsConfirmation)
             {
@@ -260,7 +268,8 @@ namespace Pvms.Station.App
             try
             {
                 OrderContext context = trackingId == null ? OrderContext.Unanswered(scanned) : await Resolve(trackingId);
-                await Record(trackingId ?? scanned, scanned, context);
+                if (context.Block != null) RefuseScan(trackingId ?? scanned, context.Block);
+                else await Record(trackingId ?? scanned, scanned, context);
             }
             finally
             {
@@ -379,6 +388,37 @@ namespace Pvms.Station.App
             return context.Items.Take(100).Select(item => new Dictionary<string, object> {
                 { "sku", Http.Truncate(item.Sku, 128) }, { "marketplaceSku", Http.Truncate(item.MarketplaceSku, 300) },
                 { "quantity", Math.Min(Math.Max(1, item.Quantity), 10000) } }).ToList();
+        }
+
+        private void RefuseScan(string code, ScanBlock block)
+        {
+            Log.Info("Scan refused (" + block.Marketplace + "): " + code);
+            Raise(Sound.Error);
+            if (Blocked != null) Blocked(code, block);
+            Notify();
+        }
+
+        private void DiscardRecording()
+        {
+            ActiveRecording active = Active;
+            if (active == null) return;
+            Active = null;
+            string id = active.Record.Id;
+            Task discard = active.Recorder.Stop().ContinueWith(task =>
+            {
+                try
+                {
+                    foreach (var entry in store.EvidenceEntries().Where(e => e.RecordingId == id).ToList()) store.RemoveEvidence(entry.Id);
+                    store.Remove(id);
+                }
+                catch (IOException error) { Log.Warn("Discarded video not removed yet: " + error.Message); }
+                catch (UnauthorizedAccessException error) { Log.Warn("Discarded video not removed yet: " + error.Message); }
+            }, TaskScheduler.Default);
+            lock (saving)
+            {
+                saving.RemoveAll(t => t.IsCompleted);
+                saving.Add(discard);
+            }
         }
 
         private void Refuse(string message)
@@ -537,6 +577,14 @@ namespace Pvms.Station.App
                 next.TrackingId = tracking;
                 if (Parcel != parcel) return;
                 OrderContext merged = OrderContext.MergeRefreshed(parcel.Order, next);
+                if (merged.Block != null)
+                {
+                    // The order showed up after capture had started: keep nothing of it.
+                    if (Active != null && Active.Record.Id == parcel.RecordingId) DiscardRecording();
+                    ClearParcel();
+                    RefuseScan(tracking, merged.Block);
+                    return;
+                }
                 bool arrived = merged.Items.Count > 0 && !ReferenceEquals(merged, parcel.Order);
                 parcel.Order = merged;
                 if (arrived)

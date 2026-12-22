@@ -117,6 +117,36 @@ internal static class Tests
             Equal("UNKNOWN", ctx.Items[1].Sku);
             Equal(1, ctx.Items[1].Quantity);
         });
+        Run("marketplace: Flipkart and both Myntra accounts are refused", () =>
+        {
+            foreach (string account in new[] { "ETHNIC JUNCTION|Flipkart", "ETHNIC JUNCTION|Myntra", "VB EXPORT|Myntra" })
+            {
+                string[] part = account.Split('|');
+                var ctx = OrderContext.FromApi(Json.Parse("{\"matchKind\":\"exact\",\"scanBlock\":{\"marketplace\":\"" + part[1]
+                    + "\",\"account\":\"" + part[0] + "\",\"message\":\"" + ScanBlock.Message + "\"}}"), "SF1234567890");
+                Equal(part[1], ctx.Block.Marketplace);
+                Equal(part[0], ctx.Block.Account);
+                Equal("Scanning Not Allowed: Flipkart and Myntra (EJ & VB) orders must be scanned using the Flipkart VMS application.", ctx.Block.Text);
+            }
+        });
+        Run("marketplace: barcode shape decides only without a server answer", () =>
+        {
+            Equal("Flipkart", OrderContext.Unanswered("FMPP1234567890").Block.Marketplace);
+            Equal("Flipkart", ScanBlock.FromShape("OD123456789012345678").Marketplace);
+            Equal("Myntra", ScanBlock.FromShape("MYSP1234567890").Marketplace);
+            Check(OrderContext.Unanswered("SF1234567890").Block == null, "other courier");
+            Check(OrderContext.FromApi(Json.Parse("{\"scanBlock\":null,\"marketplace\":\"Amazon\"}"), "FMPP1234567890").Block == null, "server cleared it");
+        });
+        Run("marketplace: a late refusal replaces the order, and its upload is not retried", () =>
+        {
+            var before = OrderContext.FromApi(Json.Parse("{\"scanBlock\":null,\"items\":[{\"sku\":\"A\"}]}"), "SF1234567890");
+            var after = OrderContext.FromApi(Json.Parse("{\"scanBlock\":{\"marketplace\":\"Flipkart\"}}"), "SF1234567890");
+            Check(ReferenceEquals(after, OrderContext.MergeRefreshed(before, after)), "refusal kept");
+            string error = "Backend metadata status 422: " + ScanBlock.Message;
+            Check(ScanBlock.IsRefusedUpload(error), "refused");
+            Check(!RetryPolicy.IsConnectivityFailure(error), "not a connection problem");
+            Check(!ScanBlock.IsRefusedUpload("Backend metadata status 409: File missing"), "other errors retry");
+        });
         Run("order: ambiguous and unknown shipments ask first", () =>
         {
             Check(OrderContext.FromApi(Json.Parse("{\"matchKind\":\"none\"}"), "X").NeedsConfirmation, "none");

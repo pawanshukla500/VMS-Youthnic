@@ -38,6 +38,7 @@ namespace Pvms.Station.App
         private readonly PasswordBox passwordBox;
         private readonly DispatcherTimer timer;
         private readonly DispatcherTimer wrongTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        private readonly DispatcherTimer blockedTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
         private readonly DispatcherTimer toastTimer = new DispatcherTimer();
         private readonly Stopwatch multiClock = new Stopwatch();
         private int multiDuration;
@@ -105,6 +106,7 @@ namespace Pvms.Station.App
             controller.OrderChanged += RenderOrder;
             controller.Toast += ShowToast;
             controller.WrongScan += ShowWrongScan;
+            controller.Blocked += ShowBlocked;
             controller.ConfirmShipment += ShowConfirm;
             controller.MultiItem += ShowMulti;
             controller.DismissPrompts += HidePrompts;
@@ -113,6 +115,7 @@ namespace Pvms.Station.App
             auth.SignedOut += message => Window.Dispatcher.BeginInvoke(new Action(() => ShowLogin(message)));
 
             wrongTimer.Tick += (s, e) => { wrongTimer.Stop(); Find<Border>("WrongScan").Visibility = Visibility.Collapsed; };
+            blockedTimer.Tick += (s, e) => HideBlocked();
             toastTimer.Tick += (s, e) => { toastTimer.Stop(); Find<Border>("Toast").Visibility = Visibility.Collapsed; };
             timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
             timer.Tick += (s, e) => OnTimer();
@@ -322,6 +325,7 @@ namespace Pvms.Station.App
             if (e.Key == Key.Escape)
             {
                 if (controller.Pending != null) controller.CancelChoice();
+                else if (Find<Border>("BlockedScan").IsVisible) HideBlocked();
                 else if (Find<Grid>("MultiOverlay").IsVisible) CloseMulti();
                 else ScanBox.Clear();
                 e.Handled = true;
@@ -365,6 +369,25 @@ namespace Pvms.Station.App
             CloseMulti();
             wrongTimer.Stop();
             wrongTimer.Start();
+        }
+
+        private void ShowBlocked(string code, ScanBlock block)
+        {
+            Find<TextBlock>("BlockedTitle").Text = block.Account == null ? block.Marketplace : block.Account + " · " + block.Marketplace;
+            Find<TextBlock>("BlockedMessage").Text = block.Text;
+            Find<TextBlock>("BlockedCode").Text = code;
+            Find<Border>("WrongScan").Visibility = Visibility.Collapsed;
+            Find<Border>("BlockedScan").Visibility = Visibility.Visible;
+            CloseMulti();
+            blockedTimer.Stop();
+            blockedTimer.Start();
+            FocusScan(); // the next parcel can be scanned at once
+        }
+
+        private void HideBlocked()
+        {
+            blockedTimer.Stop();
+            Find<Border>("BlockedScan").Visibility = Visibility.Collapsed;
         }
 
         private void ShowConfirm(OrderContext context)
@@ -413,6 +436,7 @@ namespace Pvms.Station.App
             hasDefaultChoice = false;
             Find<Grid>("ConfirmOverlay").Visibility = Visibility.Collapsed;
             Find<Border>("WrongScan").Visibility = Visibility.Collapsed;
+            HideBlocked();
             CloseMulti();
         }
 

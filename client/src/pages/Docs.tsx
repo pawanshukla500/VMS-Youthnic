@@ -198,6 +198,9 @@ export default function Docs() {
               <Download className="h-4 w-4" aria-hidden="true" />
               Download .md
             </a>
+            <a href="/docs/api" className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 py-2 font-semibold text-primary hover:bg-primary/5">
+              API reference
+            </a>
             <a href="/login" className="inline-flex min-h-11 items-center gap-2 rounded-lg px-3 py-2 font-semibold text-primary hover:bg-primary/5">
               <LogIn className="h-4 w-4" aria-hidden="true" />
               Sign in
