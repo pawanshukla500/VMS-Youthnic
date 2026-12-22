@@ -26,14 +26,23 @@ describe('live event stream', () => {
     close();
   });
 
-  it.each(['error', 'ended'])('stops when the server says "%s"', async (type) => {
+  it('stops when the server says the view ended', async () => {
     vi.useFakeTimers();
-    authFetch.mockImplementation(async () => reply({ type, error: 'no' }));
+    authFetch.mockImplementation(async () => reply({ type: 'ended', error: 'paused' }));
     const seen: unknown[] = [];
     const close = openEventStream('/x', (message) => seen.push(message));
     await vi.advanceTimersByTimeAsync(120_000);
-    expect(seen).toEqual([{ type, error: 'no' }]);
+    expect(seen).toEqual([{ type: 'ended', error: 'paused' }]);
     expect(authFetch).toHaveBeenCalledTimes(1);
+    close();
+  });
+
+  it('retries a refusal ever more slowly', async () => {
+    vi.useFakeTimers();
+    authFetch.mockImplementation(async () => reply({ type: 'error', error: 'too many' }));
+    const close = openEventStream('/x', () => undefined);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(authFetch.mock.calls.length).toBe(5); // 0, 1, 3, 7, 15 s
     close();
   });
 });

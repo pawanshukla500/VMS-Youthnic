@@ -49,10 +49,11 @@ export function openEventStream(
           buffer = parsed.rest;
           for (const message of parsed.messages) {
             onMessage(message);
-            // Refused or ended by the server: reconnecting would only repeat it.
             const kind = (message as { type?: string } | null)?.type;
-            if (kind === 'error' || kind === 'ended') closed = true;
-            else delay = 1000;
+            // 'ended' is deliberate: the reader is asked before it goes on. A
+            // refusal ('error') is retried, ever more slowly.
+            if (kind === 'ended') closed = true;
+            else if (kind !== 'error') delay = 1000;
           }
         }
       }

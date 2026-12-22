@@ -129,7 +129,8 @@ function PreviewDialog({ device, onClose }: { device: DeviceView; onClose: () =>
       if (message.type === 'frame') {
         setProblem(null);
         setFrame({ jpeg: message.jpeg, at: Date.now() });
-      } else if (message.type === 'error' || message.type === 'ended') {
+      } else if (message.type === 'error') setProblem(message.error);
+      else if (message.type === 'ended') {
         setProblem(message.error);
         setEnded(true);
       }
