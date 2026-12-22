@@ -76,6 +76,20 @@ export function buildPostgresPoolConfig(
 }
 
 /**
+ * A dropped PostgreSQL connection (database restart, upgrade, network cut) is
+ * reported as an 'error' event: on the pool while the client is idle, on the
+ * client while it is checked out. With no listener either one kills the API.
+ * The failed query still rejects, so requests answer with an error and the
+ * pool opens a fresh connection for the next one.
+ */
+export function guardPool<T extends Pick<Pool, 'on'>>(pool: T, logger: Pick<Console, 'warn'> = console): T {
+  const report = (err: Error) => logger.warn(`[db] connection lost: ${err.message}`);
+  pool.on('error', report);
+  pool.on('connect', (client) => { client.on('error', report); });
+  return pool;
+}
+
+/**
  * True when PostgreSQL rejected a plaintext startup packet via `pg_hba.conf`
  * (`28000: no pg_hba.conf entry for host ..., no encryption`).
  */

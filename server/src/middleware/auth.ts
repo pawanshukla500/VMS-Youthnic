@@ -161,9 +161,13 @@ export const authMiddleware = (pool: Pool) => async (request: FastifyRequest, re
     return reply.status(401).send({ error: 'Unauthorized: the Meesho companion app is no longer supported' });
   }
 
+  // Set once the token itself is accepted: a failure after that is ours, not
+  // the caller's.
+  let verified = false;
   try {
     const firebaseAuth = getAuth();
     const decodedToken = await firebaseAuth.verifyIdToken(token);
+    verified = true;
     const firebaseUid = decodedToken.uid;
     if (typeof (firebaseAuth as any).getUser === 'function'
       && await isIdTokenRevoked(decodedToken, (uid) => firebaseAuth.getUser(uid))) {
@@ -244,7 +248,15 @@ export const authMiddleware = (pool: Pool) => async (request: FastifyRequest, re
     };
 
   } catch (error) {
-    console.error('Auth verification failed:', error);
+    // 401 means "sign in again" to the apps and pauses their upload queues. A
+    // database or Firebase outage must read as "try again" instead.
+    const code = String((error as { code?: unknown })?.code ?? '');
+    if (verified || code === 'auth/internal-error' || code === 'app/network-error') {
+      console.error('Sign-in check could not run:', error instanceof Error ? error.message : error);
+      reply.header('Retry-After', '5');
+      return reply.status(503).send({ error: 'Service temporarily unavailable, please retry' });
+    }
+    console.error('Auth verification failed:', error instanceof Error ? error.message : error);
     return reply.status(401).send({ error: 'Unauthorized: Invalid token' });
   }
 };

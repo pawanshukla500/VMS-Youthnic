@@ -57,6 +57,17 @@ export async function registerIntegrationApi(app: FastifyInstance, options: Opti
   }
   await app.register(async api => {
     errors(api);
+    // The server-wide limiter runs after our onRequest hook and writes its own
+    // X-RateLimit headers, so the key's budget is set as the answer leaves.
+    const keyBudget = new WeakMap<FastifyRequest, { limit: number; left: number }>();
+    api.addHook('onSend', async (req, reply, payload) => {
+      const budget = keyBudget.get(req);
+      if (budget && reply.statusCode !== 429) {
+        reply.header('X-RateLimit-Limit', String(budget.limit));
+        reply.header('X-RateLimit-Remaining', String(budget.left));
+      }
+      return payload;
+    });
     api.addHook('onRequest', async (req: Request, reply) => {
       const key = req.headers['x-api-key'];
       if (typeof key !== 'string' || !/^vms_live_[A-Za-z0-9_-]{43}$/.test(key)) {
@@ -82,8 +93,7 @@ export async function registerIntegrationApi(app: FastifyInstance, options: Opti
         reply.header('Retry-After', '60');
         return fail(reply, 429, 'RATE_LIMITED', 'Key is unavailable or its minute rate limit was reached', req);
       }
-      reply.header('X-RateLimit-Limit', String(admitted.rows[0].rate_limit));
-      reply.header('X-RateLimit-Remaining', String(Math.max(0, admitted.rows[0].rate_limit - admitted.rows[0].window_count)));
+      keyBudget.set(req, { limit: admitted.rows[0].rate_limit, left: Math.max(0, admitted.rows[0].rate_limit - admitted.rows[0].window_count) });
       // Any valid key may read the description of the API.
       if (req.routeOptions.url === '/api/v1/openapi.json') return;
       const endpoint = INTEGRATION_ENDPOINTS.find(e => `/api/v1${e.path.replace('{id}', ':id').replace('{trackingId}', ':trackingId')}` === req.routeOptions.url);

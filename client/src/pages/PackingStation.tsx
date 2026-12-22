@@ -3,7 +3,7 @@ import { addRecording, updateActiveRecordingOrderContext, getPendingRecordings, 
 import { capturePhoto, countQueuedPhotos, queueItemTick, queuePhoto, MAX_PHOTOS_PER_RECORDING, type EvidenceSession } from '../utils/packingEvidence';
 import { acquireUploadWorker, releaseUploadWorker } from '../utils/uploadWorkerHost';
 import { isDesktopApp } from '../utils/desktop';
-import { requestDesktopDownloadTicket, desktopDownloadFileUrl } from '../utils/desktopDownload';
+import DesktopAppMenu from '../components/DesktopAppMenu';
 import { mirrorRecordingToDisk, pruneDesktopMirror, reconcileDesktopMirror, setDesktopUploadActive } from '../utils/desktopMirror';
 import { isTerminalUploadFailure } from '../utils/uploadQueueView';
 import { useAuth } from '../context/AuthContext';
@@ -267,7 +267,6 @@ export default function PackingStation() {
   const activeSessionStartRef = useRef<number>(0);
   const lastOrderContextByTracking = useRef<Map<string, { orderId: string | null; marketplace: string | null }>>(new Map());
   const workerRef = useRef<Worker | null>(null);
-  const [desktopDownloadBusy, setDesktopDownloadBusy] = useState(false);
   const stopRecordingPromiseRef = useRef<Promise<void> | null>(null);
   const resolveStopRecordingRef = useRef<(() => void) | null>(null);
   // Recorders we asked to stop; any other stop is the camera / pipeline
@@ -638,26 +637,6 @@ export default function PackingStation() {
       pendingCount: pending.length,
       recordings: all.sort((a: any, b: any) => b.timestamp - a.timestamp),
     });
-  };
-
-  // Desktop installer: the button mints a single-use ticket (login-gated),
-  // then plain navigation carries it — the server answers with the fast CDN
-  // redirect, so the browser streams the file with normal progress and
-  // nothing is buffered. (A bare navigation sends no login token, so opening
-  // /latest directly always 401s — the ticket is the login proof.)
-  const handleDesktopDownload = async (e: React.MouseEvent) => {
-    e.preventDefault();
-    if (desktopDownloadBusy) return;
-    setDesktopDownloadBusy(true);
-    try {
-      const { ticket } = await requestDesktopDownloadTicket();
-      window.location.href = desktopDownloadFileUrl(ticket);
-      toast.success('Downloading desktop installer');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Download failed');
-    } finally {
-      setDesktopDownloadBusy(false);
-    }
   };
 
   // Desktop app: hold OS sleep (with heartbeat) while recording or while
@@ -1642,20 +1621,7 @@ export default function PackingStation() {
           </div>
         </div>
         <div className="flex items-center gap-4 self-end lg:self-auto">
-          {!isDesktopApp() && (
-            <button
-              type="button"
-              onClick={handleDesktopDownload}
-              disabled={desktopDownloadBusy}
-              title="Install the PVMS Packing desktop app — videos save to this PC and keep uploading in the background"
-              className="flex items-center gap-1.5 min-h-11 px-2 rounded-lg font-body-sm text-body-sm text-primary hover:opacity-80 transition-opacity disabled:opacity-40 disabled:cursor-wait"
-            >
-              <span className={`material-symbols-outlined text-body-sm ${desktopDownloadBusy ? 'animate-spin' : ''}`}>
-                {desktopDownloadBusy ? 'progress_activity' : 'download'}
-              </span>
-              <span className="hidden md:inline">{desktopDownloadBusy ? 'Preparing…' : 'Desktop App'}</span>
-            </button>
-          )}
+          {!isDesktopApp() && <DesktopAppMenu onDone={focusScanInput} />}
           {isManagerOrAdminRole(role) ? (
             <>
               <div className="h-6 w-px bg-border-subtle mx-2"></div>

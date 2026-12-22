@@ -1,9 +1,11 @@
+import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import type { PoolConfig } from 'pg';
 import {
   buildPostgresPoolConfig,
   canUpgradeUnencryptedToTls,
   connectPoolWithSslFallback,
+  guardPool,
   isUnencryptedRejectedError,
   stripSslModeFromConnectionString,
 } from '../db/poolConfig';
@@ -165,5 +167,22 @@ describe('connectPoolWithSslFallback', () => {
       connectPoolWithSslFallback(initial, createPool, { PGSSL_MODE: 'disable' })
     ).rejects.toThrow(/password authentication failed/);
     expect(createPool).not.toHaveBeenCalled();
+  });
+});
+
+describe('guardPool', () => {
+  const dropped = new Error('terminating connection due to administrator command');
+
+  it('survives a connection dropped while idle or while a request holds it', () => {
+    const logger = { warn: vi.fn() };
+    const pool = guardPool(new EventEmitter() as never, logger) as unknown as EventEmitter;
+    const client = new EventEmitter();
+    // Without a listener EventEmitter throws, which is what killed the API.
+    expect(() => new EventEmitter().emit('error', dropped)).toThrow(dropped);
+
+    pool.emit('connect', client);
+    expect(() => client.emit('error', dropped)).not.toThrow();
+    expect(() => pool.emit('error', dropped)).not.toThrow();
+    expect(logger.warn).toHaveBeenCalledTimes(2);
   });
 });

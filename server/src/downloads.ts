@@ -88,6 +88,23 @@ export function readLatestReleaseRef(dir: string): DesktopReleaseRef | null {
   return { version, file: `PVMS-Packing-Setup-${version}-x64.exe` };
 }
 
+// The native station app, published next to the Electron installer with its own
+// manifest (the same one installed stations update from). Null unless the
+// manifest names a station installer that is really there.
+export function readStationRelease(dir: string): DesktopReleaseRef | null {
+  try {
+    // Written by Windows PowerShell, which starts the file with a BOM.
+    const text = fs.readFileSync(path.join(dir, 'station-latest.json'), 'utf8').replace(/^\uFEFF/, '');
+    const manifest = JSON.parse(text);
+    const version = typeof manifest?.version === 'string' ? manifest.version : '';
+    const file = `${STATION_INSTALLER_PREFIX}${version}.exe`;
+    if (!/^\d+\.\d+\.\d+$/.test(version) || manifest.file !== file) return null;
+    return fs.statSync(path.join(dir, file)).isFile() ? { version, file } : null;
+  } catch {
+    return null;
+  }
+}
+
 export function getDesktopPublicDownloadUrl(dir: string): string | null {
   const bucket = (process.env.FIREBASE_STORAGE_BUCKET || '').trim().replace(/\/+$/, '');
   if (!bucket || /[<>\s]/.test(bucket)) return null;

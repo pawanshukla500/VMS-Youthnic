@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { findLatestInstaller, isPublishableDownloadFile, readLatestReleaseRef, getDesktopPublicDownloadUrl, issueDownloadTicket, consumeDownloadTicket } from '../downloads';
+import { findLatestInstaller, isPublishableDownloadFile, readLatestReleaseRef, readStationRelease, getDesktopPublicDownloadUrl, issueDownloadTicket, consumeDownloadTicket } from '../downloads';
 
 let dir: string;
 
@@ -125,5 +125,27 @@ describe('native station installer', () => {
     fs.utimesSync(path.join(dir, 'PVMS-Station-Setup-9.0.0.exe'), later, later);
     expect(findLatestInstaller(dir)?.file).toBe('PVMS-Packing-Setup-1.0.0-x64.exe');
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe('readStationRelease', () => {
+  const manifest = (body: unknown) => fs.writeFileSync(path.join(dir, 'station-latest.json'), '\uFEFF' + JSON.stringify(body));
+  const installer = () => fs.writeFileSync(path.join(dir, 'PVMS-Station-Setup-1.0.1.exe'), 'b');
+
+  it('offers the published station installer, reading the BOM Windows writes', () => {
+    installer();
+    manifest({ version: '1.0.1', file: 'PVMS-Station-Setup-1.0.1.exe', sha256: 'x' });
+    expect(readStationRelease(dir)).toEqual({ version: '1.0.1', file: 'PVMS-Station-Setup-1.0.1.exe' });
+  });
+
+  it('offers nothing for a missing file, another file name or no manifest', () => {
+    expect(readStationRelease(dir)).toBeNull();
+    manifest({ version: '1.0.1', file: 'PVMS-Station-Setup-1.0.1.exe' });
+    expect(readStationRelease(dir)).toBeNull();
+    installer();
+    for (const bad of [{ version: '1.0.1', file: '../secret.exe' }, { version: '../1', file: 'PVMS-Station-Setup-../1.exe' }, null]) {
+      manifest(bad);
+      expect(readStationRelease(dir)).toBeNull();
+    }
   });
 });
