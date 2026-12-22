@@ -268,6 +268,8 @@ namespace Pvms.Station.App
             try
             {
                 OrderContext context = trackingId == null ? OrderContext.Unanswered(scanned) : await Resolve(trackingId);
+                // "Record anyway" keeps the verdict the server already gave for this scan.
+                if (trackingId == null) context.Block = pending.Block;
                 if (context.Block != null) RefuseScan(trackingId ?? scanned, context.Block);
                 else await Record(trackingId ?? scanned, scanned, context);
             }

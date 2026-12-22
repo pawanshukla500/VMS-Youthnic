@@ -72,6 +72,10 @@ function accountFrom(channelName: unknown): string | null {
   return cut > 0 ? channelName.slice(0, cut).trim() || null : null;
 }
 
+function isMarketplaceName(value: unknown): boolean {
+  return typeof value === 'string' && !['', 'unassigned', 'unknown'].includes(value.trim().toLowerCase());
+}
+
 export function decideScanBlock(
   codes: string[],
   records: ShipmentNames[],
@@ -86,7 +90,7 @@ export function decideScanBlock(
     if (found) {
       platform = found;
       account = account ?? accountFrom(record.channel_name);
-    } else if (typeof record.marketplace === 'string' && record.marketplace.trim()) {
+    } else if ([record.marketplace, record.channel_marketplace].some(isMarketplaceName)) {
       namesAnother = true;
     }
   }

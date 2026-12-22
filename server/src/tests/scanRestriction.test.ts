@@ -110,6 +110,13 @@ describe('uploads of refused parcels', () => {
     expect(fake.calls.at(-1)).toEqual([ORG, expect.any(String), new Date(SINCE)]);
   });
 
+  it('counts the channel marketplace as naming another, and ignores a placeholder', () => {
+    const named = { tracking_id: 'FMPP1234567890', marketplace: null, channel_marketplace: 'Amazon' };
+    expect(decideScanBlock(['FMPP1234567890'], [named])).toBeNull();
+    const placeholder = { tracking_id: 'FMPP1234567890', marketplace: 'Unassigned' };
+    expect(decideScanBlock(['FMPP1234567890'], [placeholder])?.marketplace).toBe('Flipkart');
+  });
+
   it('takes the re-send of a video that is already saved', async () => {
     expect(await refuseUpload(db([], true), ORG, upload(SINCE + 1000), SINCE + hours(500))).toBeNull();
   });
