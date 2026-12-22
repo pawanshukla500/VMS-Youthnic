@@ -274,8 +274,10 @@ docker-compose -f docker-compose.hostinger.yml up --build
   refuses it.
 - Release: bump `station/VERSION`, run the `Release station app` workflow. It
   publishes to `/opt/pvms/downloads`, and installed stations update themselves.
-  The installer name prefix `PVMS-Station-Setup-` is excluded from the Electron
-  download button (`server/src/downloads.ts`).
+- Download: the packing page **Desktop App** menu (`DesktopAppMenu.tsx`) lists
+  PVMS Station first, from `station-latest.json` (`readStationRelease`), then
+  the older Electron app. The `PVMS-Station-Setup-` prefix keeps the station
+  installer from being served as the Electron one (`server/src/downloads.ts`).
 - Unsigned: Quick Heal quarantined the installer in testing (Dec 2026). Sign it,
   or have station antivirus allow it, before rolling out.
 
@@ -541,6 +543,16 @@ docker-compose -f docker-compose.hostinger.yml up --build
   OMSGuru with `POST /api/admin/omsguru-test` (also reports warehouse count).
 
 ## Common Gotchas
+- **Every `pg` pool needs error listeners** (`guardPool` in
+  `server/src/db/poolConfig.ts`): a dropped connection is an `'error'` event,
+  and unhandled it killed the whole API (found by a load test, Dec 2026).
+- **Integration API rate headers**: the server-wide limiter writes its own
+  `X-RateLimit-*` after route hooks, so the key's budget is set in `onSend`.
+- **Storage rules** are tested against the emulators by
+  `.github/workflows/storage-rules.yml` (`scripts/test-storage-rules.mjs`);
+  that does not publish them. An upload onto an existing
+  path is evaluated as `create` (emulator; the docs call `update` metadata
+  only), so `create` must check ownership of `resource` too.
 - **`VITE_API_URL` is build-time**: an empty value or `localhost` in a production
   build breaks all `/api/*` calls (including video-metadata POST) only after
   deploy. Client falls back to page origin via `client/src/utils/apiBase.ts`;

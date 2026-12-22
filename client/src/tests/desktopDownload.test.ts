@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { requestDesktopDownloadTicket, desktopDownloadFileUrl, getDesktopDownloadInfo } from '../utils/desktopDownload';
+import { requestDesktopDownloadTicket, desktopDownloadFileUrl, getDesktopDownloadInfo, stationDownloadFileUrl } from '../utils/desktopDownload';
 import { authFetch } from '../utils/authFetch';
 
 vi.mock('../utils/authFetch', () => ({ authFetch: vi.fn() }));
@@ -55,5 +55,17 @@ describe('getDesktopDownloadInfo', () => {
   it('reports unavailable when nothing is published', async () => {
     mockedAuthFetch.mockResolvedValue(okJson({ available: false }));
     await expect(getDesktopDownloadInfo()).resolves.toEqual({ available: false });
+  });
+});
+
+describe('native station app download', () => {
+  it('passes on the published station installer', async () => {
+    const station = { version: '1.0.1', file: 'PVMS-Station-Setup-1.0.1.exe' };
+    mockedAuthFetch.mockResolvedValue(okJson({ available: false, station }));
+    await expect(getDesktopDownloadInfo()).resolves.toEqual({ available: false, station });
+  });
+
+  it('downloads it from the public update feed', () => {
+    expect(stationDownloadFileUrl('PVMS-Station-Setup-1.0.1.exe')).toContain('/api/downloads/files/PVMS-Station-Setup-1.0.1.exe');
   });
 });

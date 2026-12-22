@@ -1,0 +1,40 @@
+# Checks storage.rules (who may upload, read or delete packing videos) against
+# the Firebase emulators. It tests the file in the repository only: publishing
+# rules to Firebase stays a separate, owner-controlled step.
+name: Storage rules
+
+on:
+  pull_request:
+    paths:
+      - storage.rules
+      - firebase.rules-test.json
+      - scripts/test-storage-rules.mjs
+      - .github/workflows/storage-rules.yml
+  push:
+    branches: [main]
+    paths:
+      - storage.rules
+      - firebase.rules-test.json
+      - scripts/test-storage-rules.mjs
+      - .github/workflows/storage-rules.yml
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Run the rules against the emulators
+        run: >
+          npx --yes firebase-tools@14 emulators:exec --only auth,storage --project demo-vms
+          --config firebase.rules-test.json "node scripts/test-storage-rules.mjs"

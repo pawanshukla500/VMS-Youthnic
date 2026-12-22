@@ -11,7 +11,8 @@ Windows 10 or 11, 64-bit (.NET Framework 4.8 is built in), a webcam of at least
 
 ## At the station
 
-1. Run `PVMS-Station-Setup-x.y.z.exe` (no administrator rights needed).
+1. On the web packing page, **Desktop App** → **PVMS Station**, then run the
+   downloaded `PVMS-Station-Setup-x.y.z.exe` (no administrator rights needed).
 2. Sign in with the usual VMS account. The station comes from the account.
 3. Scan the shipping label: the order shows and recording starts.
 4. Tick each item, `F8` for a photo, then **Stop** or scan the next label.

@@ -216,7 +216,7 @@ export const API_ROUTES: DocRoute[] = [
   r('GET', '/api/admin/integrations/usage', 'admin', 'API usage log', { query: page }),
 
   // ------------------------------------------------------------- downloads, jobs, health
-  r('GET', '/api/downloads/info', 'user', 'Published desktop installer', { response: { available: true, file: 'PVMS-Packing-Setup-1.0.0-x64.exe', version: '1.0.0', sizeBytes: 143568156, updatedAt: '2026-12-22T10:00:00.000Z' } }),
+  r('GET', '/api/downloads/info', 'user', 'Published station and desktop installers', { response: { available: true, file: 'PVMS-Packing-Setup-1.0.0-x64.exe', version: '1.0.0', sizeBytes: 143568156, updatedAt: '2026-12-22T10:00:00.000Z', station: { version: '1.0.0', file: 'PVMS-Station-Setup-1.0.0.exe' } } }),
   r('GET', '/api/downloads/latest', 'user', 'Redirect to the installer', { responseType: 'application/octet-stream' }),
   r('POST', '/api/downloads/ticket', 'user', 'One-time download ticket', { response: { ticket: ID, expiresIn: 60 }, errors: { '404': 'No desktop installer is published.' } }),
   r('GET', '/api/downloads/file', 'public', 'Download with a ticket', { rate: '30 per minute per IP address', query: { t: 'Ticket.' }, responseType: 'application/octet-stream' }),

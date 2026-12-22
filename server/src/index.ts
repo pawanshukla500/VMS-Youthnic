@@ -14,7 +14,7 @@ import { getStorage } from 'firebase-admin/storage';
 import { Resend } from 'resend';
 import { authMiddleware, isAdmin, isManagerOrAdmin, normalizeRole, resolveUserPassword, effectiveCreateRole, canResetPassword, canLinkStation, ensureOrgCustomClaims } from './middleware/auth';
 import { authorizeJobSecret, jobAuthReply, JOB_RATE_LIMIT, DOWNLOAD_RATE_LIMIT, PLAYBACK_URL_TTL_MS, isAcceptableStoragePath, sanitizeErrorMessage } from './security';
-import { buildPostgresPoolConfig, connectPoolWithSslFallback } from './db/poolConfig';
+import { buildPostgresPoolConfig, connectPoolWithSslFallback, guardPool } from './db/poolConfig';
 import { buildRecordingSessionUpsert, mappingStatusForRecording, buildMovedStoragePath } from './db/recordingSessions';
 import { buildPurgeStatements, buildPurgeCountStatements, purgeRetentionDays, runRetentionPurgeBatched } from './db/purge';
 import { cleanupDuplicateRecordings, summarizeDuplicateCleanup, DuplicateCleanupResult } from './db/duplicateRecordings';
@@ -103,7 +103,7 @@ import {
   gmailScopesSufficient,
 } from './ajio/gmailApi';
 import { parseReportDayRange, buildVideosReportWhere, buildVideosReportWorkbook, resolveAppBaseUrl, REPORT_MAX_ROWS } from './videoReport';
-import { findLatestInstaller, getDesktopDownloadDir, isPublishableDownloadFile, getDesktopPublicDownloadUrl, readLatestReleaseRef, issueDownloadTicket, consumeDownloadTicket } from './downloads';
+import { findLatestInstaller, getDesktopDownloadDir, isPublishableDownloadFile, getDesktopPublicDownloadUrl, readLatestReleaseRef, readStationRelease, issueDownloadTicket, consumeDownloadTicket } from './downloads';
 import { formatVideoRow } from './videos';
 import { buildCompletedQueueDelete } from './videoUploadQueue';
 import {
@@ -266,7 +266,7 @@ server.register(rateLimit, {
 
 server.register(multipart, { limits: { fileSize: 500 * 1024 * 1024 } }); // 500MB limit
 
-let pool = new Pool(buildPostgresPoolConfig());
+let pool = guardPool(new Pool(buildPostgresPoolConfig()));
 
 // Order data comes from the Forward Scan database (same VPS), not from the
 // OMSGuru API: Forward Scan already syncs OMSGuru for dispatch scanning, so
@@ -2943,9 +2943,11 @@ server.register(async (protectedRoutes) => {
   // download. Publish by dropping the built PVMS-Packing-Setup-*.exe into
   // DESKTOP_DOWNLOAD_DIR (default <server-cwd>/downloads); newest file wins.
   protectedRoutes.get('/api/downloads/info', async () => {
-    const latest = findLatestInstaller(getDesktopDownloadDir());
-    if (!latest) return { available: false };
-    return { available: true, ...latest };
+    const dir = getDesktopDownloadDir();
+    const station = readStationRelease(dir);
+    const latest = findLatestInstaller(dir);
+    if (!latest) return { available: false, station };
+    return { available: true, ...latest, station };
   });
 
   protectedRoutes.get('/api/downloads/latest', async (request, reply) => {
@@ -6532,7 +6534,7 @@ const port = process.env.PORT ? parseInt(process.env.PORT) : 8080;
 async function start() {
   try {
     console.log('Effective CORS origins:', allowedOrigins === true ? 'ALL (ALLOWED_ORIGINS unset)' : allowedOrigins.join(', '));
-    pool = await connectPoolWithSslFallback(pool, (config) => new Pool(config));
+    pool = await connectPoolWithSslFallback(pool, (config) => guardPool(new Pool(config)));
     await ensureRuntimeTables();
     await ensureIntegrationTables(pool);
     // Usage contains route templates and status only, never identifiers or credentials.

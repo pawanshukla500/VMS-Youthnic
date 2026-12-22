@@ -224,6 +224,22 @@ describe('Integration API against isolated PostgreSQL', () => {
     await sql("UPDATE integration_api_keys SET window_start = NOW() - INTERVAL '2 minutes'");
     expect((await get('/api/v1/videos', key)).statusCode).toBe(200);
   });
+  it("reports the key's own limit even though the server-wide limiter also runs", async () => {
+    const { key } = await create(['videos:list'], { rateLimit: 120 });
+    const first = await get('/api/v1/videos', key);
+    expect(first.headers['x-ratelimit-limit']).toBe('120');
+    expect(first.headers['x-ratelimit-remaining']).toBe('119');
+    expect((await get('/api/v1/videos', key)).headers['x-ratelimit-remaining']).toBe('118');
+  });
+  it('refuses a key from the moment it expires, without repeating it back', async () => {
+    const { key, data } = await create(['videos:list'], { expiresAt: new Date(Date.now() + 7200_000).toISOString() });
+    expect((await get('/api/v1/videos', key)).statusCode).toBe(200);
+    await sql("UPDATE integration_api_keys SET expires_at = NOW() - INTERVAL '1 second' WHERE id = $1", [data.id]);
+    const expired = await get('/api/v1/videos', key);
+    expect(expired.statusCode).toBe(401);
+    expect(expired.json().error.code).toBe('UNAUTHORIZED');
+    expect(expired.body).not.toContain(key);
+  });
   it('restricts all admin routes to Firebase admins, scopes management to the organization, and rotates/revokes permanently', async () => {
     const issued = await create();
     for (const headers of [{}, { authorization: 'Bearer packer' }, { authorization: 'Bearer manager' }, { 'x-api-key': issued.key }]) {
