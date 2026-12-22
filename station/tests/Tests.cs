@@ -142,6 +142,9 @@ internal static class Tests
             var before = OrderContext.FromApi(Json.Parse("{\"scanBlock\":null,\"items\":[{\"sku\":\"A\"}]}"), "SF1234567890");
             var after = OrderContext.FromApi(Json.Parse("{\"scanBlock\":{\"marketplace\":\"Flipkart\"}}"), "SF1234567890");
             Check(ReferenceEquals(after, OrderContext.MergeRefreshed(before, after)), "refusal kept");
+            var offline = OrderContext.Unanswered("FMPP1234567890");
+            var allowed = OrderContext.FromApi(Json.Parse("{\"scanBlock\":null,\"marketplace\":\"Amazon\"}"), "FMPP1234567890");
+            Check(ReferenceEquals(allowed, OrderContext.MergeRefreshed(allowed, offline)), "a failed re-check must not refuse a running parcel");
             string error = "Backend metadata status 422: " + ScanBlock.Message;
             Check(ScanBlock.IsRefusedUpload(error), "refused");
             Check(!RetryPolicy.IsConnectivityFailure(error), "not a connection problem");

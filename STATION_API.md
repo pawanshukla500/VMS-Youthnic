@@ -26,7 +26,8 @@ A station must not record when it is set: beep, show `message`, keep the scan
 input focused. Attempt registration and `POST /api/videos/upload` answer `422`
 with `code: "scan_blocked"`; do not retry, keep the local file. Without a server
 answer a station refuses barcodes shaped like `FMP…`, `OD` + 18 digits, `MYS…`
-and `MYE…`. Recordings made before the rule went live are accepted for 72 hours.
+and `MYE…`. Recordings made before the rule went live are accepted for 72 hours, and ones
+the server already held as queued before it are accepted at any time.
 
 ## Order of one parcel
 

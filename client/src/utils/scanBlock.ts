@@ -11,12 +11,14 @@ export interface ScanBlock {
   marketplace: string;
   account: string | null;
   message: string;
+  /** From the barcode's shape alone: enough to refuse a scan, never to drop a recording. */
+  guessed?: boolean;
 }
 
 export function shapeScanBlock(code: string): ScanBlock | null {
   const marketplace = /^(FMP[A-Z0-9]{6,}|OD\d{18})$/.test(code) ? 'Flipkart'
     : /^MY[SE][A-Z0-9]{6,}$/.test(code) ? 'Myntra' : null;
-  return marketplace ? { marketplace, account: null, message: SCAN_BLOCK_MESSAGE } : null;
+  return marketplace ? { marketplace, account: null, message: SCAN_BLOCK_MESSAGE, guessed: true } : null;
 }
 
 export function parseScanBlock(raw: unknown): ScanBlock | null {

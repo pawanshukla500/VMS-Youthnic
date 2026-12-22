@@ -168,10 +168,13 @@ export function resetScanBlockCache(): void {
   activeSince = null;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
- * Whether an upload of this recording must be refused. Videos recorded before
- * the rule started (still in a station's queue) and re-sends of a video already
- * saved are accepted.
+ * Whether an upload of this recording must be refused. Accepted all the same:
+ * videos recorded before the rule started (still in a station's queue), ones the
+ * server already knew as queued before it started (however long they take to
+ * arrive) and re-sends of a video already saved.
  */
 export async function refuseUpload(
   db: Queryable,
@@ -184,12 +187,18 @@ export async function refuseUpload(
   const since = await scanBlockActiveSince(db);
   const recordedAt = Number(upload.recordedAtMs);
   if (recordedAt > 0 && recordedAt < since && now < since + SCAN_BLOCK_GRACE_HOURS * 3_600_000) return null;
-  const saved = await db.query(
-    `SELECT 1 FROM video_assets
-     WHERE organization_id = $1 AND id::text = lower($2) AND upload_status IN ('completed', 'uploaded') LIMIT 1`,
-    [organizationId, String(upload.recordingId ?? '')],
+  const recordingId = String(upload.recordingId ?? '');
+  if (!UUID.test(recordingId)) return found;
+  // queue row created_at is the server's own clock: a client cannot backdate it.
+  const known = await db.query(
+    `(SELECT 1 FROM video_assets
+       WHERE organization_id = $1 AND id = $2::uuid AND upload_status IN ('completed', 'uploaded') LIMIT 1)
+     UNION ALL
+     (SELECT 1 FROM video_upload_queue_status
+       WHERE organization_id = $1 AND recording_id = $2::uuid AND created_at < $3 LIMIT 1)`,
+    [organizationId, recordingId, new Date(since)],
   );
-  return saved.rows.length > 0 ? null : found;
+  return known.rows.length > 0 ? null : found;
 }
 
 export function scanBlockedBody(found: ScanBlock) {

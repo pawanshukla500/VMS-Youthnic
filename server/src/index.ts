@@ -1727,16 +1727,33 @@ function scanSpellings(trackingId: string): string[] {
 // newer apps, before its bytes are sent).
 async function refuseBlockedUpload(
   organizationId: string,
-  upload: { recordingId: unknown; trackingId: string; marketplace: unknown; recordedAtMs: unknown },
+  upload: { recordingId: unknown; trackingId: string; orderId: unknown; marketplace: unknown; recordedAtMs: unknown },
 ) {
-  const order = upload.trackingId !== 'UNKNOWN' ? await findOrCopySyncedOrder(organizationId, upload.trackingId) : null;
+  let order = null;
+  let candidates: string[] | undefined;
+  if (upload.trackingId !== 'UNKNOWN') {
+    order = await findSyncedOrder(organizationId, upload.trackingId);
+    // A parcel Order Imports already names needs no read of the source databases.
+    const mapped = order || (await pool.query(
+      'SELECT 1 FROM marketplace_order_mappings WHERE organization_id = $1 AND tracking_id = $2 LIMIT 1',
+      [organizationId, upload.trackingId],
+    )).rows.length > 0;
+    if (!mapped) {
+      order = await findOrCopySyncedOrder(organizationId, upload.trackingId);
+      // Part of a tracking id that fits several shipments: same answer as the lookup gives.
+      if (!order && isFuzzyEligible(upload.trackingId)) {
+        candidates = (await resolveScanTracking(organizationId, upload.trackingId).catch(() => null))?.candidates;
+      }
+    }
+  }
   return refuseUpload(pool, organizationId, {
     recordingId: upload.recordingId,
     recordedAtMs: upload.recordedAtMs,
     scan: {
-      codes: [...scanSpellings(upload.trackingId), order?.tracking_id],
+      codes: [...scanSpellings(upload.trackingId), order?.tracking_id, upload.orderId],
       records: [order],
       claimedMarketplace: upload.marketplace,
+      candidates,
     },
   });
 }
@@ -2956,6 +2973,7 @@ server.register(async (protectedRoutes) => {
         const blocked = await refuseBlockedUpload(user.organization_id, {
           recordingId: report.id,
           trackingId: normalizeScanId(report.trackingId) || 'UNKNOWN',
+          orderId: report.orderId,
           marketplace: report.marketplace,
           recordedAtMs: report.timestamp,
         });
@@ -3102,7 +3120,7 @@ server.register(async (protectedRoutes) => {
 
     try {
       const blocked = await refuseBlockedUpload(user.organization_id, {
-        recordingId: id, trackingId: normalizedTrackingId, marketplace, recordedAtMs: timestampMs,
+        recordingId: id, trackingId: normalizedTrackingId, orderId, marketplace, recordedAtMs: timestampMs,
       });
       if (blocked) return reply.status(422).send(scanBlockedBody(blocked));
     } catch (err) {

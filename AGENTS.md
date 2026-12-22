@@ -218,7 +218,9 @@ docker-compose -f docker-compose.hostinger.yml up --build
   record or claim names it, else the barcode shape `FMP…`, `OD`+18 digits,
   `MYS…`/`MYE…`). Resolve routes answer `scanBlock`; attempt and upload answer
   422 `scan_blocked`. Recordings made before the rule (`app_rules`) are
-  accepted for 72 h. Never add an upload path that skips `refuseUpload`.
+  accepted for 72 h (queued on the server before it: any time). A guess from
+  the barcode shape refuses a scan but never stops or discards a running
+  recording. Never add an upload path that skips `refuseUpload`.
 - Web (`client/src/utils/scanBlock.ts`) and station (`ScanBlock` in
   `station/src/Core/Rules.cs`) repeat only the shape rule and the message:
   keep the three in step. A refused upload is terminal (no retries, the local

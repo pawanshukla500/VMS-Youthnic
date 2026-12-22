@@ -182,7 +182,7 @@ export function shouldAutoRefreshOrder(ctx: OrderContext | null | undefined, tri
 export function mergeRefreshedOrder(prev: OrderContext | null, next: OrderContext): OrderContext | null {
   if (!prev || prev.trackingId !== next.trackingId) return prev;
   // Found to be a refused marketplace after all: the page must act on it.
-  if (next.scanBlock) return next;
+  if (next.scanBlock && !next.scanBlock.guessed) return next;
   if (prev.items.length > 0) return prev;
   if (next.items.length > 0) return next;
   if (!prev.marketplace && next.marketplace) {

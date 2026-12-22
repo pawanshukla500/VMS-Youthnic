@@ -205,7 +205,9 @@ export default function PackingStation() {
   const [recordingStartedAt, setRecordingStartedAt] = useState<number | null>(null);
   const [wrongScan, setWrongScan] = useState<{ code: string; reason: string; at: number } | null>(null);
   const [pendingScanConfirm, setPendingScanConfirm] = useState<{ scanned: string; candidates: string[]; notFound: boolean } | null>(null);
-  const [blockedScan, setBlockedScan] = useState<{ code: string; block: ScanBlock; at: number } | null>(null);
+  const [blockedScan, setBlockedScan] = useState<{ code: string; block: ScanBlock; at: number; recorded: boolean } | null>(null);
+  // Tracking id of the last capture that really started.
+  const recordedTrackingRef = useRef<string | null>(null);
   // Recordings stopped because their parcel turned out to be refused.
   const discardedRecordingsRef = useRef(new Set<string>());
   // The answer the scan itself just got, so showing the parcel does not ask again.
@@ -696,10 +698,10 @@ export default function PackingStation() {
     };
   }, [blockedScan]);
 
-  const refuseScan = (code: string, block: ScanBlock) => {
+  const refuseScan = (code: string, block: ScanBlock, recorded = false) => {
     setWrongScan(null);
     setPendingScanConfirm(null);
-    setBlockedScan({ code, block, at: Date.now() });
+    setBlockedScan({ code, block, at: Date.now(), recorded });
     // Nothing is being recorded: the last parcel must not sit beside the warning.
     if (!activeSessionIdRef.current) setTrackingId('');
     playErrorBeep();
@@ -710,12 +712,22 @@ export default function PackingStation() {
   // started (label just printed): stop, and keep nothing of it.
   useEffect(() => {
     const block = orderCtx?.scanBlock;
+    // Only the server's own answer may touch a capture: a failed re-check
+    // leaves a shape guess, which must not throw footage away.
+    if (!block || block.guessed) return;
+    const tracking = orderCtx!.trackingId;
     const sessionId = activeSessionIdRef.current;
-    if (!block || !sessionId || activeSessionTrackingRef.current !== orderCtx!.trackingId) return;
-    discardedRecordingsRef.current.add(sessionId);
-    void stopRecording({ flushChunk: false });
-    setTrackingId('');
-    refuseScan(orderCtx!.trackingId, block);
+    if (sessionId && activeSessionTrackingRef.current === tracking) {
+      discardedRecordingsRef.current.add(sessionId);
+      recordedTrackingRef.current = null;
+      void stopRecording({ flushChunk: false });
+      setTrackingId('');
+      refuseScan(tracking, block);
+    } else if (!sessionId && recordedTrackingRef.current === tracking) {
+      // Capture had already ended: the packer still has to hear about it.
+      recordedTrackingRef.current = null;
+      refuseScan(tracking, block, true);
+    }
   }, [orderCtx]);
 
   const generateRecordingId = () => {
@@ -830,6 +842,7 @@ export default function PackingStation() {
         videoBitsPerSecond: adaptiveBps
       });
       mediaRecorder.start(2000); // Emit chunk every 2s
+      recordedTrackingRef.current = newTrackingId || 'UNKNOWN';
       // Item limit measured from the moment capture starts. The timer lives
       // here, not in the upload queue, so outages never extend it; the chunk
       // handler re-checks it in case a hidden window delays this timer.
@@ -1544,6 +1557,7 @@ export default function PackingStation() {
           key={blockedScan.at}
           code={blockedScan.code}
           block={blockedScan.block}
+          recorded={blockedScan.recorded}
           onClose={() => {
             setBlockedScan(null);
             focusScanInput();

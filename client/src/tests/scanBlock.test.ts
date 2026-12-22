@@ -45,6 +45,15 @@ describe('refused parcels in the web app', () => {
     expect(mergeRefreshedOrder(before, after)).toBe(after);
   });
 
+  it('never ends a recording on a shape guess left by a failed re-check', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => answer({ scanBlock: null, trackingId: 'FMPP1234567890', marketplace: 'Amazon' })));
+    const recording = await resolveOrderContext('FMPP1234567890', 'http://api', 't');
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+    const failed = await resolveOrderContext('FMPP1234567890', 'http://api', 't');
+    expect(failed.scanBlock?.guessed).toBe(true);
+    expect(mergeRefreshedOrder(recording, failed)).toBe(recording);
+  });
+
   it('stops retrying an upload the server refused, and does not revive it', () => {
     const error = `Backend metadata status 422: ${SCAN_BLOCK_MESSAGE}`;
     expect(isRefusedUpload(error)).toBe(true);

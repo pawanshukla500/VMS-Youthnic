@@ -371,11 +371,14 @@ namespace Pvms.Station.App
             wrongTimer.Start();
         }
 
-        private void ShowBlocked(string code, ScanBlock block)
+        private void ShowBlocked(string code, ScanBlock block, bool recorded)
         {
             Find<TextBlock>("BlockedTitle").Text = block.Account == null ? block.Marketplace : block.Account + " · " + block.Marketplace;
             Find<TextBlock>("BlockedMessage").Text = block.Text;
             Find<TextBlock>("BlockedCode").Text = code;
+            Find<TextBlock>("BlockedNote").Text = recorded
+                ? "A video was recorded before this was known. Record this parcel again in the Flipkart VMS application."
+                : "Nothing was recorded for this parcel. Scan the next one.";
             Find<Border>("WrongScan").Visibility = Visibility.Collapsed;
             Find<Border>("BlockedScan").Visibility = Visibility.Visible;
             CloseMulti();

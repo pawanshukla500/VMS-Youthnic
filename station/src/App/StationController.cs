@@ -75,7 +75,7 @@ namespace Pvms.Station.App
         public event Action<string, bool> Toast;            // message, is error
         public event Action<string, string> WrongScan;      // code, reason
         public event Action<OrderContext> ConfirmShipment;
-        public event Action<string, ScanBlock> Blocked;    // code, why
+        public event Action<string, ScanBlock, bool> Blocked;    // code, why, a video was already made
         public event Action<ParcelSummary> MultiItem;
         public event Action<Sound> Play;
         public event Action DismissPrompts;
@@ -390,11 +390,11 @@ namespace Pvms.Station.App
                 { "quantity", Math.Min(Math.Max(1, item.Quantity), 10000) } }).ToList();
         }
 
-        private void RefuseScan(string code, ScanBlock block)
+        private void RefuseScan(string code, ScanBlock block, bool recorded = false)
         {
             Log.Info("Scan refused (" + block.Marketplace + "): " + code);
             Raise(Sound.Error);
-            if (Blocked != null) Blocked(code, block);
+            if (Blocked != null) Blocked(code, block, recorded);
             Notify();
         }
 
@@ -579,10 +579,13 @@ namespace Pvms.Station.App
                 OrderContext merged = OrderContext.MergeRefreshed(parcel.Order, next);
                 if (merged.Block != null)
                 {
-                    // The order showed up after capture had started: keep nothing of it.
-                    if (Active != null && Active.Record.Id == parcel.RecordingId) DiscardRecording();
+                    // The order showed up after capture had started: keep nothing of
+                    // it. A video already finished stays, and the packer is told.
+                    bool capturing = Active != null && Active.Record.Id == parcel.RecordingId;
+                    bool recorded = !capturing && parcel.RecordingId != null;
+                    if (capturing) DiscardRecording();
                     ClearParcel();
-                    RefuseScan(tracking, merged.Block);
+                    RefuseScan(tracking, merged.Block, recorded);
                     return;
                 }
                 bool arrived = merged.Items.Count > 0 && !ReferenceEquals(merged, parcel.Order);

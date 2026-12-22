@@ -96,6 +96,20 @@ describe('uploads of refused parcels', () => {
     expect(await refuseUpload(db(), ORG, upload(SINCE - 1000), SINCE + hours(SCAN_BLOCK_GRACE_HOURS + 1))).not.toBeNull();
   });
 
+  it('refuses a Flipkart order id sent without a tracking id', async () => {
+    const fake = db();
+    const found = await refuseUpload(fake, ORG, {
+      ...upload(SINCE + 1000), scan: { codes: ['UNKNOWN', 'OD123456789012345678'] },
+    }, SINCE + hours(1));
+    expect(found?.marketplace).toBe('Flipkart');
+  });
+
+  it('asks the queue for rows the server saw before the rule, by its own clock', async () => {
+    const fake = db();
+    await refuseUpload(fake, ORG, upload(SINCE + 1000), SINCE + hours(500));
+    expect(fake.calls.at(-1)).toEqual([ORG, expect.any(String), new Date(SINCE)]);
+  });
+
   it('takes the re-send of a video that is already saved', async () => {
     expect(await refuseUpload(db([], true), ORG, upload(SINCE + 1000), SINCE + hours(500))).toBeNull();
   });
