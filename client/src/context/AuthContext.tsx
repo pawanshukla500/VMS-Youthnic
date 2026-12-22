@@ -3,6 +3,7 @@ import { User, onAuthStateChanged, signOut } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { auth, db } from '../utils/firebase';
 import { getApiBaseUrl } from '../utils/apiBase';
+import { serverClockNeedsSync, syncServerClock } from '../utils/serverClock';
 import { authFetch } from '../utils/authFetch';
 import { clearAllCaches, installCacheMessageBridge, PvmsCacheMessage } from '../utils/clearAllCaches';
 import { AssignedStation, resolveStationCode } from '../utils/station';
@@ -95,6 +96,7 @@ async function lookupMe(user: User): Promise<{ result: MeLookupResult; claimsUpd
   const token = await withBootTimeout(user.getIdToken(), 'ID token').catch(() => null);
   if (!token) return { result: { kind: 'unavailable', reason: 'Could not refresh your sign-in token.' }, claimsUpdated: false, secondsPerItem: null };
   let res: Response | null;
+  const sentAt = Date.now();
   try {
     res = await withBootTimeout(authFetch(`${getApiBaseUrl()}/api/me`, { method: 'GET', cache: 'no-store' }), 'role lookup');
   } catch {
@@ -113,6 +115,7 @@ async function lookupMe(user: User): Promise<{ result: MeLookupResult; claimsUpd
   } catch {
     return { result: { kind: 'unavailable', reason: 'The server sent an unreadable answer.' }, claimsUpdated: false, secondsPerItem: null };
   }
+  syncServerClock(me?.serverTimeMs, sentAt, Date.now());
   return {
     result: { kind: 'ok', role: me?.role, organizationId: me?.organization_id, station: parseMeStation(me?.station) },
     claimsUpdated: Boolean(me?.claimsUpdated),
@@ -266,10 +269,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const interval = setInterval(() => {
       if (!document.hidden && auth.currentUser) void loadPermissions(auth.currentUser);
     }, 5 * 60 * 1000);
+    // Video stamps use server time: ask again as soon as the network is back or
+    // the PC clock jumps, not at the next 5-minute check.
+    const onOnline = () => {
+      if (auth.currentUser) void loadPermissions(auth.currentUser);
+    };
+    window.addEventListener('online', onOnline);
+    const clockWatch = setInterval(() => {
+      if (serverClockNeedsSync() && navigator.onLine) onOnline();
+    }, 30 * 1000);
 
     return () => {
       unsubscribe();
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
+      clearInterval(clockWatch);
       clearInterval(interval);
     };
   }, [loadPermissions]);

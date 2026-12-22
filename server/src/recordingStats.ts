@@ -3,7 +3,7 @@
 // JSONB column stays small and queryable.
 
 export interface RecordingStats {
-  mode: 'worker' | 'video-frame' | 'animation-frame' | 'unknown';
+  mode: 'worker' | 'video-frame' | 'animation-frame' | 'native' | 'unknown';
   frames: number;
   cameraFps: number;
   outputFps: number;
@@ -15,10 +15,13 @@ export interface RecordingStats {
   durationMs: number;
   width: number;
   height: number;
+  encoder?: 'hardware' | 'software';
 }
 
-const MODES = new Set(['worker', 'video-frame', 'animation-frame']);
-const LIMITS: Record<Exclude<keyof RecordingStats, 'mode'>, number> = {
+// 'native' = the Windows station app's own capture pipeline.
+const MODES = new Set(['worker', 'video-frame', 'animation-frame', 'native']);
+type NumericStat = Exclude<keyof RecordingStats, 'mode' | 'encoder'>;
+const LIMITS: Record<NumericStat, number> = {
   frames: 10_000_000,
   cameraFps: 240,
   outputFps: 240,
@@ -38,10 +41,11 @@ export function sanitizeRecordingStats(raw: unknown): RecordingStats | null {
   const out: Partial<RecordingStats> = {
     mode: typeof input.mode === 'string' && MODES.has(input.mode) ? (input.mode as RecordingStats['mode']) : 'unknown',
   };
-  for (const [key, max] of Object.entries(LIMITS) as Array<[Exclude<keyof RecordingStats, 'mode'>, number]>) {
+  for (const [key, max] of Object.entries(LIMITS) as Array<[NumericStat, number]>) {
     const n = Number(input[key]);
     out[key] = Number.isFinite(n) ? Math.min(max, Math.max(0, Math.round(n * 10) / 10)) : 0;
   }
+  if (input.encoder === 'hardware' || input.encoder === 'software') out.encoder = input.encoder;
   return (out.frames || 0) > 0 ? (out as RecordingStats) : null;
 }
 

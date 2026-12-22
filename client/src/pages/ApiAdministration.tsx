@@ -185,6 +185,17 @@ function ApiDocs() {
   const [result, setResult] = useState('');
   const [busy, setBusy] = useState(false);
   const operation = spec?.paths[selected]?.get;
+  const [staffSpecError, setStaffSpecError] = useState('');
+  async function downloadStaffSpec() {
+    setStaffSpecError('');
+    try {
+      // Fetched only when asked for, so opening this tab costs nothing extra.
+      const document_ = await load(`${base}/api/openapi.json`);
+      const link = document.createElement('a');
+      const objectUrl = URL.createObjectURL(new Blob([JSON.stringify(document_, null, 2)], { type: 'application/json' }));
+      link.href = objectUrl; link.download = 'vms-station-openapi.json'; link.click(); URL.revokeObjectURL(objectUrl);
+    } catch (err) { setStaffSpecError(err instanceof Error ? err.message : 'Download failed'); }
+  }
   const examples: Record<string, string> = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', trackingId: 'SF4729054594FPL', orderId: 'FN6042808575', limit: '25', offset: '0', marketplace: 'Ajio' };
   const sampleParams = operation?.parameters || [];
   let examplePath = selected.replace(/\{(\w+)\}/g, (_match, name) => encodeURIComponent(values[name] || examples[name] || 'value'));
@@ -228,6 +239,10 @@ function ApiDocs() {
         const link = document.createElement('a'); const objectUrl = URL.createObjectURL(new Blob([JSON.stringify(spec, null, 2)], { type: 'application/json' }));
         link.href = objectUrl; link.download = 'vms-openapi.json'; link.click(); URL.revokeObjectURL(objectUrl);
       }}>Download OpenAPI specification</button>
+      <h3 className="font-semibold pt-2">Web and station app API</h3>
+      <p>Login, scanning, recording upload, live monitoring, video library and administration, with request and response examples, the role each call needs and its error codes. Also available from <code>GET /api/openapi.json</code> with a staff Bearer token; integrations can read their own document from <code>GET /api/v1/openapi.json</code> with an API key.</p>
+      <button className={button} onClick={() => void downloadStaffSpec()}>Download web and station API specification</button>
+      {staffSpecError && <p role="alert">{staffSpecError}</p>}
       <details className="border-t border-border-subtle pt-4"><summary className="min-h-11 cursor-pointer font-semibold">Staff administration endpoints</summary>
         <p className="my-3">All URLs below start with /api/admin/integrations and require a Firebase staff Bearer token with ADMIN role. API keys are never accepted. Responses use the same error envelope; 401 means login required, 403 means administrator access required, and 404 means the key is not eligible or not in your organization.</p>
         <ul className="space-y-3">

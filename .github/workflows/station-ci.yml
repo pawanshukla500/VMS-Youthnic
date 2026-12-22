@@ -1,0 +1,34 @@
+# Compiles the Windows station app (warnings are errors) and runs its tests,
+# including real H.264 recording from a synthetic camera. No secrets, no publish:
+# releasing stays in station-release.yml.
+name: Station app checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ['station/**', '.github/workflows/station-ci.yml']
+  push:
+    branches: [main]
+    paths: ['station/**', '.github/workflows/station-ci.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ensure Media Foundation
+        shell: powershell
+        run: |
+          # Windows Server images ship without the media codecs that Windows 10/11 include.
+          if (Get-Command Install-WindowsFeature -ErrorAction SilentlyContinue) {
+            Install-WindowsFeature Server-Media-Foundation | Format-Table Success, RestartNeeded, ExitCode
+          }
+
+      - name: Build and test
+        shell: powershell
+        run: .\station\build.ps1 -Test

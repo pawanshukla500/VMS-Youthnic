@@ -7,6 +7,8 @@ export interface WatermarkMeta {
   stationId: string;
   stationName: string | null;
   trackingId: string;
+  /** Server clock minus this PC's clock. */
+  clockOffsetMs?: number;
 }
 
 // Line 2 shows the human packing-station name — never the operator email.
@@ -19,15 +21,18 @@ export function buildWatermarkLines(args: { stationId: string; stationName?: str
 }
 
 const TIME_FORMAT: Intl.DateTimeFormatOptions = {
-  day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+  timeZone: 'Asia/Kolkata', day: '2-digit', month: '2-digit', year: 'numeric',
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
 };
 let timeFormatter: Intl.DateTimeFormat | null = null;
 
-// Same text as the old `toLocaleString('en-GB', …)`, with one cached formatter
-// (creating one per frame was measurable at 30 fps).
+// "DD-MM-YYYY HH:mm:ss IST" whatever zone the PC is set to. One cached
+// formatter (creating one per frame was measurable at 30 fps).
 export function formatWatermarkTime(date: Date): string {
   timeFormatter = timeFormatter || new Intl.DateTimeFormat('en-GB', TIME_FORMAT);
-  return timeFormatter.format(date);
+  const part: Partial<Record<Intl.DateTimeFormatPartTypes, string>> = {};
+  for (const { type, value } of timeFormatter.formatToParts(date)) part[type] = value;
+  return `${part.day}-${part.month}-${part.year} ${part.hour}:${part.minute}:${part.second} IST`;
 }
 
 export interface WatermarkFonts {

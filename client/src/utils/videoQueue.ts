@@ -1,6 +1,6 @@
 import { openDB, DBSchema, IDBPDatabase } from 'idb';
 import type { RecordingStats } from './watermarkOverlay';
-import { isUsableVideoBlob, MAX_UPLOAD_ATTEMPTS, ownsUploadLease, planAdminRetryCommand, planUploadClaim, planUploadFailure, shouldAutoRetry, UPLOAD_LEASE_MS } from './uploadRetryPolicy';
+import { isUsableVideoBlob, MAX_UPLOAD_ATTEMPTS, ownsUploadLease, planAdminRetryCommand, isConnectivityFailure, CONNECTIVITY_REVIVE_AFTER_MS, planUploadClaim, planUploadFailure, shouldAutoRetry, UPLOAD_LEASE_MS } from './uploadRetryPolicy';
 
 // Recording quality floor: 720p minimum, 1080p target. Bitrate is set for
 // legible 1080p packing footage (labels/barcodes must stay readable).
@@ -91,6 +91,26 @@ export interface VMSDB extends DBSchema {
       blob: Blob;
     };
   };
+  // v5: photos and item ticks waiting to follow their video to the server.
+  packing_evidence: {
+    key: string;
+    value: PackingEvidence;
+  };
+}
+
+export interface PackingEvidence {
+  id: string;
+  recordingId: string;
+  kind: 'image' | 'item';
+  packerId: string;
+  organizationId?: string;
+  at: number;
+  offsetMs: number;
+  blob?: Blob;
+  item?: { lineIndex: number; sku: string; title?: string; quantity: number; verified: boolean };
+  attempts: number;
+  nextRetryAt?: number;
+  lastError?: string;
 }
 
 let dbPromise: Promise<IDBPDatabase<VMSDB>> | undefined;
@@ -102,7 +122,7 @@ const DB_OPEN_TIMEOUT_MS = 8000;
 
 export function initDB() {
   if (!dbPromise) {
-    const opening = openDB<VMSDB>('vms-database', 4, {
+    const opening = openDB<VMSDB>('vms-database', 5, {
       blocked() {
         // An older tab still has v3 open: ask the packer to close it.
         try { window.dispatchEvent(new CustomEvent(DB_BLOCKED_EVENT)); } catch { /* worker */ }
@@ -127,6 +147,9 @@ export function initDB() {
         // v4: one small record per 2-second chunk (append = one write).
         if (!db.objectStoreNames.contains('recording_chunks')) {
           db.createObjectStore('recording_chunks', { keyPath: ['sessionId', 'seq'] });
+        }
+        if (!db.objectStoreNames.contains('packing_evidence')) {
+          db.createObjectStore('packing_evidence', { keyPath: 'id' });
         }
       },
     });
@@ -729,6 +752,34 @@ export async function autoResumeFailedRecordings(
     }
 
     cursor = await cursor.continue();
+  }
+  await tx.done;
+  return count;
+}
+
+/**
+ * The server answered again: give recordings that used up their attempts only
+ * because it was unreachable a fresh set. Call after a successful request.
+ * `afterOutage` revives them at once, otherwise after a cool-down.
+ */
+export async function reviveConnectivityFailures(
+  userEmail: string,
+  organizationId: string,
+  afterOutage: boolean,
+  now = Date.now(),
+): Promise<number> {
+  const email = userEmail.trim().toLowerCase();
+  if (!email || !organizationId) return 0;
+  const tx = (await initDB()).transaction('recordings', 'readwrite');
+  let count = 0;
+  for (let cursor = await tx.store.openCursor(); cursor; cursor = await cursor.continue()) {
+    const record = cursor.value;
+    if (record.status !== 'failed' || record.retryCount < MAX_UPLOAD_ATTEMPTS) continue;
+    if (record.organizationId !== organizationId || record.packerId?.toLowerCase() !== email) continue;
+    if (!isUsableVideoBlob(record.blob) || !isConnectivityFailure(record.error)) continue;
+    if (!afterOutage && now - (record.failedAt || 0) < CONNECTIVITY_REVIVE_AFTER_MS) continue;
+    await cursor.update({ ...record, status: 'pending', retryCount: 0, uploadProgress: 0, nextRetryAt: undefined, uploadLeaseUntil: undefined });
+    count += 1;
   }
   await tx.done;
   return count;

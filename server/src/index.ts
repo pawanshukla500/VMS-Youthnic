@@ -20,6 +20,7 @@ import { buildPurgeStatements, buildPurgeCountStatements, purgeRetentionDays, ru
 import { cleanupDuplicateRecordings, summarizeDuplicateCleanup, DuplicateCleanupResult } from './db/duplicateRecordings';
 import { cleanupOversizedVideos, DEFAULT_OVERSIZED_THRESHOLD_MB, BYTES_PER_MB, summarizeOversizedCleanup } from './db/oversizedVideos';
 import { normalizeTracker } from './omsguru/mappers';
+import { attachMarketplaceSkus } from './marketplaceSku';
 import { resolveSyncCreds, maskToken } from './omsguru/sync';
 import { createOMSGuruClient } from './omsguru/client';
 import { clampInt, currentNightlyWindowStart, nextNightlyRunAt, skuStyleKey } from './omsguru/skuImages';
@@ -128,6 +129,10 @@ import { buildShareUrl, isShareToken, newShareToken, publicVideoView } from './v
 import dotenv from 'dotenv';
 import { registerIntegrationApi } from './integrationApi';
 import { ensurePackingSettingsTable, loadPackingSettings, registerPackingSettingsRoutes, DEFAULT_RECORDING_SECONDS_PER_ITEM } from './packingSettings';
+import { PACKING_EVIDENCE_SCHEMA, registerPackingEvidenceRoutes } from './packingEvidence';
+import { registerApiDocsRoutes } from './apiDocs';
+import { registerStationMonitorRoutes, STATION_MONITOR_SCHEMA } from './stationMonitor';
+import { endedAtWithin, RECORDING_DETAIL_COLUMNS, sanitizeRecordingDetails } from './recordingDetails';
 import { verifyUploadedObject } from './uploadVerification';
 import { ensureIntegrationTables } from './integrationSchema';
 
@@ -2348,6 +2353,8 @@ async function ensureRuntimeTables() {
     )
   `);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_omsguru_listings_org_oms_sku ON omsguru_listings (organization_id, oms_sku_id)`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_omsguru_listings_org_sku_key ON omsguru_listings (organization_id, sku_key)`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_omsguru_listings_org_match_key ON omsguru_listings (organization_id, match_key)`);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS omsguru_listing_sync_state (
       organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -2762,6 +2769,10 @@ async function ensureRuntimeTables() {
     )
   `);
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_pending_storage_deletions_storage_path ON pending_storage_deletions(storage_path)`);
+  // Needs recording_sessions, video_assets and pending_storage_deletions.
+  await pool.query(PACKING_EVIDENCE_SCHEMA);
+  await pool.query(RECORDING_DETAIL_COLUMNS);
+  await pool.query(STATION_MONITOR_SCHEMA);
 }
 
 async function applyRetentionPoliciesForOrganization(
@@ -2865,6 +2876,9 @@ async function repairExistingVideoAssets() {
 server.register(async (protectedRoutes) => {
   protectedRoutes.addHook('onRequest', requireAuth);
   registerPackingSettingsRoutes(protectedRoutes, () => pool);
+  registerPackingEvidenceRoutes(protectedRoutes, () => pool, () => getStorage().bucket(firebaseStorageBucket) as any);
+  registerStationMonitorRoutes(protectedRoutes, () => pool);
+  registerApiDocsRoutes(protectedRoutes);
 
   // Single-use download tickets (see downloads.ts). A plain browser
   // navigation carries no login token, so the packing page button mints a
@@ -3040,7 +3054,9 @@ server.register(async (protectedRoutes) => {
 
     // The bytes must be in Storage, under this recording's own file name,
     // before the row is written: the client deletes its local copy on 2xx.
+    const details = sanitizeRecordingDetails(body);
     const objectCheck = await verifyUploadedObject({
+      md5: details.md5,
       storagePath,
       recordingId: id,
       sizeBytes: sizeBytesNum,
@@ -3140,6 +3156,18 @@ server.register(async (protectedRoutes) => {
         const sessionRes = await tx.query(sessionUpsert.text, sessionUpsert.values);
         if ((sessionRes.rowCount ?? 0) === 0) {
           throw new UploadMetadataConflictError('Recording already exists in another organization');
+        }
+        if (details.hasColumns) {
+          await tx.query(
+            `UPDATE recording_sessions SET
+               station_code = COALESCE($1, station_code), station_name = COALESCE($2, station_name),
+               time_source = COALESCE($3, time_source), order_items = COALESCE($4::jsonb, order_items),
+               ended_at = COALESCE(to_timestamp($5::double precision / 1000.0), ended_at)
+             WHERE id = $6 AND organization_id = $7`,
+            [normalizeIdentifier(stationId) && stationId !== 'UNKNOWN' && !UUID_PATTERN.test(stationId) ? stationId.slice(0, 64) : null,
+              details.stationName, details.timeSource, details.items ? JSON.stringify(details.items) : null,
+              endedAtWithin(details.endedAt, timestampMs), id, user.organization_id],
+          );
         }
         if (recordingStats) {
           await tx.query(
@@ -3335,7 +3363,16 @@ server.register(async (protectedRoutes) => {
       ]);
 
       let mapping = mappingRes.rows[0] || null;
-      const items = order ? await resolveItemImages(user.organization_id, order.items) : [];
+      // The packing station shows the marketplace SKU next to the master SKU;
+      // a lookup failure leaves it empty and never fails the scan.
+      let items: any[] = order ? await resolveItemImages(user.organization_id, order.items) : [];
+      if (order) {
+        const channel = { marketplace: order.marketplace, channelName: order.channel_name };
+        items = await attachMarketplaceSkus(pool, user.organization_id, channel, items).catch((err) => {
+          req.log.warn({ err }, '[order-context] marketplace SKU lookup failed');
+          return items;
+        });
+      }
       const fuzzyMatch = (!mapping && !order)
         ? await resolveScanTracking(user.organization_id, trackingId).catch(() => null)
         : null;
@@ -6215,6 +6252,8 @@ server.register(async (protectedRoutes) => {
       // missing value as ON: tell them OFF until every station has updated.
       packing: { autoFlyerScan: false, recordingSecondsPerItem },
       claimsUpdated,
+      // Recordings are stamped with the server's time, not the PC's clock.
+      serverTimeMs: Date.now(),
     };
   });
 
@@ -6373,6 +6412,7 @@ server.register(async (protectedRoutes) => {
         const bucket = getStorage().bucket(process.env.FIREBASE_STORAGE_BUCKET);
         // This runs in the background
         bucket.deleteFiles({ prefix: `packing-videos/${user.organization_id}/` }).catch(e => console.error('Background storage deletion failed:', e));
+        bucket.deleteFiles({ prefix: `packing-images/${user.organization_id}/` }).catch(e => console.error('Background storage deletion failed:', e));
       } catch (err) {
         console.warn('Failed to start storage deletion', err);
       }

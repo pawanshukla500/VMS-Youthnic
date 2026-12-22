@@ -68,7 +68,7 @@ function overlayFor(width: number): OffscreenCanvas {
     stationId: meta.stationId,
     stationName: meta.stationName,
     trackingId: meta.trackingId,
-    time: formatWatermarkTime(new Date()),
+    time: formatWatermarkTime(new Date(Date.now() + (meta.clockOffsetMs ?? 0))),
   });
   const key = `${width}|${fonts.label}|${lines[0]}|${lines[1]}`;
   if (overlay && key === overlayKey) return overlay;

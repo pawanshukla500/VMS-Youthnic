@@ -27,6 +27,7 @@ const SyncedOrders = lazy(() => import('./pages/SyncedOrders'));
 const PublicVideo = lazy(() => import('./pages/PublicVideo'));
 const AjioWfr = lazy(() => import('./pages/AjioWfr'));
 const Docs = lazy(() => import('./pages/Docs'));
+const LiveStations = lazy(() => import('./pages/LiveStations'));
 
 function ErrorFallback({ error, resetErrorBoundary }: any) {
   return (
@@ -87,6 +88,7 @@ export default function App() {
               <Route path="/videos/:id" element={<ProtectedLayout><VideoLibrary /></ProtectedLayout>} />
               <Route path="/users" element={<ProtectedLayout><Users /></ProtectedLayout>} />
               <Route path="/stations" element={<ProtectedLayout><Stations /></ProtectedLayout>} />
+              <Route path="/live-stations" element={<ProtectedLayout><LiveStations /></ProtectedLayout>} />
               <Route path="/scan-history" element={<ProtectedLayout><ScanHistory /></ProtectedLayout>} />
               <Route path="/system-health" element={<ProtectedLayout><SystemHealth /></ProtectedLayout>} />
               <Route path="/reports" element={<ProtectedLayout><Reports /></ProtectedLayout>} />

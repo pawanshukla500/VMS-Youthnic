@@ -42,4 +42,11 @@ describe('upload object verification', () => {
   it('asks for a retry when Storage cannot be reached', async () => {
     await expect(check({ getMetadata: async () => { throw Object.assign(new Error('down'), { code: 503 }); } })).resolves.toMatchObject({ ok: false, status: 503 });
   });
+
+  it('rejects a stored file whose MD5 differs from the station copy', async () => {
+    const meta = async () => ({ size: '1234', md5Hash: 'rL0Y20zC+Fzt72VPzMSk2A==', metadata: { recordingSessionId: ID } });
+    await expect(check({ getMetadata: meta, md5: 'rL0Y20zC+Fzt72VPzMSk2A==' })).resolves.toEqual({ ok: true });
+    await expect(check({ getMetadata: meta, md5: 'XUFAKrxLKna5cZ2REBfFkg==' })).resolves.toMatchObject({ ok: false, status: 409 });
+    await expect(check({ getMetadata: meta })).resolves.toEqual({ ok: true });
+  });
 });

@@ -4,6 +4,7 @@ import { authFetch } from '../utils/authFetch';
 import { getApiBaseUrl } from '../utils/apiBase';
 import toast from 'react-hot-toast';
 import { backdropClose, ConfirmDialog, useDialogBehavior } from '../components/ui';
+import RecordingEvidence from '../components/RecordingEvidence';
 
 const fetcher = async (url: string) => {
   const res = await authFetch(url);
@@ -650,6 +651,13 @@ export default function VideoLibrary() {
               </div>
             </div>
             
+            {isUploaded(selectedVideo.status) && (
+              <RecordingEvidence
+                videoId={selectedVideo.id}
+                onSeek={(seconds) => { if (videoRef.current) videoRef.current.currentTime = seconds; }}
+              />
+            )}
+
             {/* Metadata Section */}
             <div className="p-card-padding flex flex-col gap-6">
               <div className="flex justify-between items-start">

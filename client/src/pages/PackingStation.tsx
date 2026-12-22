@@ -1,12 +1,15 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { addRecording, updateActiveRecordingOrderContext, getPendingRecordings, getAllRecordings, appendRecordingChunk, getActiveRecordings, getRecordingChunks, clearActiveRecording, startRecordingSession, ensurePersistentStorage, pruneOrphanChunks, DB_BLOCKED_EVENT } from '../utils/videoQueue';
+import { capturePhoto, countQueuedPhotos, queueItemTick, queuePhoto, MAX_PHOTOS_PER_RECORDING, type EvidenceSession } from '../utils/packingEvidence';
 import { acquireUploadWorker, releaseUploadWorker } from '../utils/uploadWorkerHost';
 import { isDesktopApp } from '../utils/desktop';
 import { requestDesktopDownloadTicket, desktopDownloadFileUrl } from '../utils/desktopDownload';
 import { mirrorRecordingToDisk, pruneDesktopMirror, reconcileDesktopMirror, setDesktopUploadActive } from '../utils/desktopMirror';
+import { isTerminalUploadFailure } from '../utils/uploadQueueView';
 import { useAuth } from '../context/AuthContext';
 import { runHealthCheck, HealthCheckResult, getSupportedMp4MimeType } from '../utils/healthCheck';
 import { CanvasWatermarker, WatermarkSession } from '../utils/canvasWatermarker';
+import { toServerTime } from '../utils/serverClock';
 import { describeRecordingStats, isLaggyRecording, RecordingStats } from '../utils/watermarkOverlay';
 import { getApiBaseUrl } from '../utils/apiBase';
 import { filterOwnedUploadRecords, getUploadIdentityScopeKey, isUploadScopeCurrent } from '../utils/uploadOwnership';
@@ -207,6 +210,9 @@ export default function PackingStation() {
   const uploadQueueScopeMatches = isUploadScopeCurrent(uploadQueueSnapshot.scopeKey, uploadIdentityScopeKey);
   const pendingCount = uploadQueueScopeMatches ? uploadQueueSnapshot.pendingCount : 0;
   const allRecordings = uploadQueueScopeMatches ? uploadQueueSnapshot.recordings : [];
+  // Uploads that gave up are shown in the queue but must not hold back updates.
+  const hasUploadWork = pendingCount > 0
+    && allRecordings.some((row: any) => row.status !== 'completed' && !isTerminalUploadFailure(row));
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [health, setHealth] = useState<HealthCheckResult | null>(null);
   const [cameraStatus, setCameraStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -267,6 +273,53 @@ export default function PackingStation() {
   
   const STATION_ID = stationId || station?.code || 'UNKNOWN';
   const PACKER_ID = currentUser?.email || 'UNKNOWN_PACKER';
+  // The latest recording: item ticks and photos are filed under it, also
+  // when they happen just after it stopped.
+  const evidenceSessionRef = useRef<EvidenceSession | null>(null);
+  const [photoCount, setPhotoCount] = useState(0);
+  const capturingPhotoRef = useRef(false);
+
+  const takePhoto = async () => {
+    const session = evidenceSessionRef.current;
+    const video = videoRef.current;
+    if (capturingPhotoRef.current || !video) return;
+    if (!session || !isRecording) {
+      toast.error('Scan a parcel first — photos are saved with its video.');
+      return;
+    }
+    capturingPhotoRef.current = true;
+    try {
+      if (await countQueuedPhotos(session.recordingId) >= MAX_PHOTOS_PER_RECORDING) {
+        toast.error(`This parcel already has ${MAX_PHOTOS_PER_RECORDING} photos.`);
+        return;
+      }
+      const blob = await capturePhoto(video, { stationId: STATION_ID, stationName, trackingId: session.trackingId });
+      if (!blob) throw new Error('the camera has no picture yet');
+      await queuePhoto(session, blob);
+      setPhotoCount((count) => count + 1);
+      playBeep();
+    } catch (err) {
+      console.error('Photo capture failed:', err);
+      playErrorBeep();
+      toast.error(`Photo not saved: ${err instanceof Error ? err.message : 'unknown error'}`);
+    } finally {
+      capturingPhotoRef.current = false;
+      focusScanInput();
+    }
+  };
+  const takePhotoRef = useRef(takePhoto);
+  takePhotoRef.current = takePhoto;
+
+  // F8 takes a photo without leaving the scan box (scanners never send it).
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'F8' || event.repeat) return;
+      event.preventDefault();
+      void takePhotoRef.current();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const activeUploadRecords = allRecordings.filter(record => record.status === 'uploading');
   const activeUploadProgress = activeUploadRecords.length > 0
     ? Math.round(
@@ -514,7 +567,7 @@ export default function PackingStation() {
               orderId: record.orderId,
               marketplace: record.marketplace,
               blob,
-              timestamp: record.startTimestamp,
+              timestamp: toServerTime(record.startTimestamp),
               duration
             });
             // Desktop app: mirror the recovered video to local disk as well.
@@ -526,7 +579,7 @@ export default function PackingStation() {
               organizationId: record.organizationId,
               orderId: record.orderId ?? null,
               marketplace: record.marketplace ?? null,
-              timestamp: record.startTimestamp,
+              timestamp: toServerTime(record.startTimestamp),
               duration,
               mimeType: record.mimeType || 'video/mp4',
             });
@@ -595,8 +648,10 @@ export default function PackingStation() {
   // Desktop app: hold OS sleep (with heartbeat) while recording or while
   // uploads are pending, so background uploading is never suspended.
   useEffect(() => {
-    setDesktopUploadActive(isRecording || pendingCount > 0);
-  }, [isRecording, pendingCount]);
+    setDesktopUploadActive(isRecording || hasUploadWork);
+  }, [isRecording, hasUploadWork]);
+  // Leaving the page releases its hold; the upload manager reports the backlog.
+  useEffect(() => () => setDesktopUploadActive(false), []);
 
   const formatDuration = formatClock;
 
@@ -899,7 +954,7 @@ export default function PackingStation() {
             recordingStats: stats || undefined,
             scannedTrackingId: options?.scannedTrackingId || newTrackingId || 'UNKNOWN',
             blob,
-            timestamp: captureStartedAt,
+            timestamp: toServerTime(captureStartedAt),
             duration: finishedDuration
           });
           // Desktop app: every finished video is ALSO saved to local disk, so
@@ -913,7 +968,7 @@ export default function PackingStation() {
             organizationId: resolvedOrgId,
             orderId: resolvedOrderId ?? null,
             marketplace: resolvedMarketplace ?? null,
-            timestamp: captureStartedAt,
+            timestamp: toServerTime(captureStartedAt),
             duration: finishedDuration,
             mimeType,
           });
@@ -930,6 +985,14 @@ export default function PackingStation() {
     };
 
     mediaRecorderRef.current = mediaRecorder;
+    evidenceSessionRef.current = {
+      recordingId: sessionId,
+      trackingId: newTrackingId || 'UNKNOWN',
+      startedAt: captureStartedAt,
+      packerId: PACKER_ID,
+      organizationId: organizationId || (import.meta as any).env?.VITE_ORG_ID || undefined,
+    };
+    setPhotoCount(0);
     setIsRecording(true);
     setRecordingStartedAt(captureStartedAt);
     setRecordingLimit({ startedAt: captureStartedAt, limitSeconds: maxDurationSeconds, items: limitItems, itemsKnown, secondsPerItem });
@@ -1607,6 +1670,16 @@ export default function PackingStation() {
                 className="flex items-center justify-center gap-2 bg-critical text-on-error px-6 py-3 rounded-lg font-medium hover:opacity-90 transition-opacity shadow-sm min-w-[140px] disabled:opacity-40 disabled:cursor-not-allowed">
                 <span className="material-symbols-outlined text-body-sm">stop_circle</span>Stop
               </button>
+              <button
+                type="button"
+                onClick={() => void takePhoto()}
+                disabled={!isRecording}
+                title="Take a photo of this parcel (F8)"
+                className="flex items-center justify-center gap-2 bg-surface-container-low hover:bg-surface-container-high px-6 py-2 rounded-lg text-body-sm font-medium text-primary transition-colors border border-primary/20 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <span className="material-symbols-outlined text-body-sm">photo_camera</span>
+                Photo (F8){photoCount > 0 ? ` · ${photoCount}` : ''}
+              </button>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -1762,6 +1835,19 @@ export default function PackingStation() {
                                   key={`${index}-${item.sku}`}
                                   type="button"
                                   onClick={() => {
+                                    const session = evidenceSessionRef.current;
+                                    if (session && session.trackingId === (trackingId || 'UNKNOWN')) {
+                                      void queueItemTick(session, {
+                                        lineIndex: index,
+                                        sku: item.sku,
+                                        title: item.title || undefined,
+                                        quantity: Math.max(1, item.quantity || 1),
+                                        verified: !verified,
+                                      }).catch((err) => {
+                                        console.error('Item tick not saved:', err);
+                                        toast.error('This tick could not be saved on this PC.');
+                                      });
+                                    }
                                     setVerifiedSkus((prev) => {
                                       const next = new Set(prev);
                                       if (next.has(lineKey)) next.delete(lineKey);
