@@ -64,7 +64,21 @@ jobs:
           HOSTINGER_PORT: ${{ secrets.HOSTINGER_PORT || 22 }}
         run: |
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          ssh-keyscan -p "$HOSTINGER_PORT" "$HOSTINGER_HOST" >> ~/.ssh/known_hosts
+          # The connection to the VPS fails now and then: try each step five times.
+          retry() {
+            for i in 1 2 3 4 5; do
+              "$@" && return 0
+              echo "::warning::Attempt $i of 5 to reach the server failed."
+              [ "$i" = 5 ] || sleep $((i * 10))
+            done
+            return 1
+          }
+          scan_host() {
+            local keys
+            keys=$(ssh-keyscan -p "$HOSTINGER_PORT" -T 10 "$HOSTINGER_HOST" 2>/dev/null) && [ -n "$keys" ] &&
+              printf '%s\n' "$keys" >> ~/.ssh/known_hosts
+          }
+          retry scan_host
           ssh_cmd=(ssh -p "$HOSTINGER_PORT" -o ConnectTimeout=15)
           scp_cmd=(scp -P "$HOSTINGER_PORT" -o ConnectTimeout=15)
           if [ -n "$HOSTINGER_SSH_KEY" ]; then
@@ -78,10 +92,10 @@ jobs:
             scp_cmd=(sshpass -e "${scp_cmd[@]}")
           fi
           target="${HOSTINGER_USER}@${HOSTINGER_HOST}"
-          "${ssh_cmd[@]}" "$target" "mkdir -p /opt/pvms/downloads"
+          retry "${ssh_cmd[@]}" "$target" "mkdir -p /opt/pvms/downloads"
           # The manifest goes last: it must never name a file that is not there yet.
-          "${scp_cmd[@]}" installer/PVMS-Station-Setup-*.exe "$target:/opt/pvms/downloads/"
-          "${scp_cmd[@]}" installer/station-latest.json "$target:/opt/pvms/downloads/"
+          retry "${scp_cmd[@]}" installer/PVMS-Station-Setup-*.exe "$target:/opt/pvms/downloads/"
+          retry "${scp_cmd[@]}" installer/station-latest.json "$target:/opt/pvms/downloads/"
 
       # After the VPS copy, so a release never names a build the stations cannot get.
       - name: Publish the GitHub Release
