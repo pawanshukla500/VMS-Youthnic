@@ -498,6 +498,7 @@ namespace Pvms.Station.App
             Status("Network", online ? "#10B981" : "#F59E0B", online ? "Online" : "Offline — uploads wait");
             Camera camera = controller.Camera;
             if (controller.CameraStarting) Status("Camera", "#F59E0B", "Camera starting…");
+            else if (controller.PictureBlack) Status("Camera", "#EF4444", "Camera picture is black");
             else if (controller.CameraReady)
             {
                 int fps = camera.MeasuredFps;
@@ -513,6 +514,7 @@ namespace Pvms.Station.App
             cameraMessage.Visibility = controller.CameraReady ? Visibility.Collapsed : Visibility.Visible;
             Find<TextBlock>("CameraMessageText").Text = controller.CameraStarting ? "Starting the camera…" : controller.CameraError ?? "The camera is off.";
             Find<Image>("Preview").Visibility = controller.CameraReady ? Visibility.Visible : Visibility.Hidden;
+            Find<Border>("BlackPicture").Visibility = controller.PictureBlack ? Visibility.Visible : Visibility.Collapsed;
 
             List<Recording> mine = store.Recordings().Where(r => RetryPolicy.BelongsTo(r.PackerId, r.OrganizationId, profile.Email, profile.OrganizationId)).ToList();
             var waiting = mine.Where(r => r.Status != "completed" && r.Status != "recording").ToList();

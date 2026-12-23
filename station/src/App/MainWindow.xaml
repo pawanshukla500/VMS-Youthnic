@@ -110,6 +110,11 @@
               <StackPanel x:Name="CameraMessage" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="24">
                 <TextBlock x:Name="CameraMessageText" Foreground="White" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="420"/>
               </StackPanel>
+              <Border x:Name="BlackPicture" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="12,0,12,36" MaxWidth="460"
+                      Background="#BA1A1A" CornerRadius="10" Padding="16,10" Visibility="Collapsed">
+                <TextBlock Foreground="White" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" TextAlignment="Center"
+                           Text="The camera picture is black. Switch the camera on or uncover it, or choose another camera below."/>
+              </Border>
               <TextBlock x:Name="ClockText" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="12,8" Foreground="#EAF1FF"
                          FontFamily="Consolas" FontSize="13"/>
               <Border x:Name="RecBadge" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="12" Background="#EF4444"

@@ -24,7 +24,11 @@ namespace Pvms.Station.Media
         public int Height { get; protected set; }
         public int Fps { get; protected set; }
         private int measuredFps, counted;
-        private long countedFrom = -1;
+        private long countedFrom = -1, lookedAt = -1;
+        private int blackLooks;
+        private volatile bool pictureBlack;
+        /// <summary>True after about two seconds of black pictures: the camera is switched off or covered.</summary>
+        public bool PictureBlack { get { return pictureBlack; } }
         /// <summary>Frames per second the camera really delivers; 0 until measured.
         /// Many webcams advertise 30 and send fewer.</summary>
         public int MeasuredFps { get { return Volatile.Read(ref measuredFps); } }
@@ -36,6 +40,13 @@ namespace Pvms.Station.Media
 
         protected void Raise(Frame frame)
         {
+            if (lookedAt < 0 || frame.Time - lookedAt >= TimeSpan.TicksPerSecond)
+            {
+                // Once a second, and three in a row: a camera that is still waking up is not black.
+                lookedAt = frame.Time;
+                blackLooks = PictureCheck.IsBlack(frame.Data, frame.Width, frame.Height) ? Math.Min(3, blackLooks + 1) : 0;
+                pictureBlack = blackLooks >= 3;
+            }
             if (countedFrom < 0) countedFrom = frame.Time;
             else if (++counted > 0 && frame.Time - countedFrom >= 3 * TimeSpan.TicksPerSecond)
             {
@@ -282,6 +293,7 @@ namespace Pvms.Station.Media
         private volatile bool stopping;
         private volatile bool unplug;
         private volatile bool freeze;
+        private volatile bool dark;
 
         public SyntheticCamera(int width = 1920, int height = 1080)
         {
@@ -293,6 +305,8 @@ namespace Pvms.Station.Media
         public void Unplug() { unplug = true; }
         /// <summary>Stops delivering frames without reporting anything, like a hung USB camera.</summary>
         public void Freeze() { freeze = true; }
+        /// <summary>Black pictures, like a webcam with its privacy switch off.</summary>
+        public void Darken(bool on) { dark = on; }
 
         public override void Start()
         {
@@ -324,6 +338,7 @@ namespace Pvms.Station.Media
                 int left = (int)(number * 12 % (Width - 200));
                 for (int y = Height / 2; y < Height / 2 + 200; y++)
                     for (int x = left; x < left + 200; x++) frame.Data[y * Width + x] = 235;
+                if (dark) for (int i = 0; i < Width * Height; i++) frame.Data[i] = 16;
                 frame.Time = clock.Elapsed.Ticks;
                 Raise(frame);
             }

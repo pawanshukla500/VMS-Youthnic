@@ -74,13 +74,36 @@ namespace Pvms.Station.Core
         }
     }
 
+    /// <summary>A switched-off or covered camera still sends pictures: black ones.</summary>
+    public static class PictureCheck
+    {
+        /// <summary>True when under 2% of the picture is brighter than near-black.
+        /// Takes the brightness plane, the first part of an NV12 frame. A camera's
+        /// "off" icon on black stays well under that; a dim room does not.</summary>
+        public static bool IsBlack(byte[] luma, int width, int height)
+        {
+            int bright = 0, total = 0;
+            for (int y = 0; y < height; y += 8)
+                for (int x = 0; x < width; x += 8, total++)
+                    if (luma[y * width + x] > 60) bright++;
+            return total > 0 && bright * 50 < total;
+        }
+    }
+
     public sealed class QualitySettings
     {
         public string Choice = "auto"; // auto | 2K | 1080p | 720p
         public int StepDown;           // rungs given up after laggy recordings
         public int BadInARow;
         public string Version;         // a new app version tries full quality again
+        public double SlowFps;         // camera rate that cost a rung, until 1080p shows whether that helped
+        public bool SlowAnyway;        // this camera is no faster below 2K: its rate is not held against 2K
+        public bool CameraStep;        // one of the StepDown rungs was given up for this camera's rate
+        public string Camera;          // the camera the three above are about
     }
+
+    /// <summary>What a finished recording changed about the next one.</summary>
+    public enum QualityChange { None, DroppedFrames, SlowCamera, Restored }
 
     // Steps down when recordings on this PC actually drop frames.
     public sealed class QualityGovernor
@@ -100,7 +123,7 @@ namespace Pvms.Station.Core
             catch (ArgumentException) { }
             catch (InvalidOperationException) { }
             settings = saved ?? new QualitySettings();
-            if (settings.Version != version) { settings.StepDown = 0; settings.BadInARow = 0; settings.Version = version; }
+            if (settings.Version != version) { Forget(); settings.Version = version; }
         }
 
         public bool HardwareEncoder { get; private set; }
@@ -113,8 +136,7 @@ namespace Pvms.Station.Core
                 lock (gate)
                 {
                     settings.Choice = VideoProfiles.IndexOf(value) >= 0 ? value : "auto";
-                    settings.StepDown = 0;
-                    settings.BadInARow = 0;
+                    Forget();
                     Save();
                 }
             }
@@ -134,30 +156,85 @@ namespace Pvms.Station.Core
         }
 
         /// <summary>
-        /// After each recording of ten seconds or more. True when the profile
-        /// was lowered. A slow camera only counts against 2K: at 1080p and
-        /// below it is the camera's light or cable, not this PC.
+        /// Tell which camera is open. A slow camera says nothing about another
+        /// one, so its verdict is dropped. True when that changes the quality.
         /// </summary>
-        public bool Report(int height, long frames, long dropped, double cameraFps, double seconds)
+        public bool UseCamera(string name)
         {
             lock (gate)
             {
-                if (seconds < 10 || VideoProfiles.IndexOf(settings.Choice) >= 0) return false;
+                if (settings.Camera == name) return false;
+                string before = Current.Name;
+                if (settings.CameraStep && settings.StepDown > 0) settings.StepDown--;
+                if (settings.Camera != null) settings.BadInARow = 0;
+                settings.CameraStep = false;
+                settings.SlowAnyway = false;
+                settings.SlowFps = 0;
+                settings.Camera = name;
+                Save();
+                return Current.Name != before;
+            }
+        }
+
+        /// <summary>
+        /// After each recording of ten seconds or more: what changed. Dropped
+        /// frames mean this PC cannot keep up, so one rung down. A slow camera
+        /// only counts against 2K (at 1080p and below it is the camera's light
+        /// or cable, not this PC), and if 1080p turns out no faster, 2K is
+        /// given back. rung is the quality the camera was opened at: a video made
+        /// before a change took effect says nothing about the new one.
+        /// </summary>
+        public QualityChange Report(string rung, int height, long frames, long dropped, double cameraFps, double seconds)
+        {
+            lock (gate)
+            {
+                if (seconds < 10 || VideoProfiles.IndexOf(settings.Choice) >= 0 || rung != Current.Name) return QualityChange.None;
                 bool lost = frames + dropped > 0 && (double)dropped / (frames + dropped) > 0.03;
-                bool slow2K = height > 1080 && cameraFps > 0 && cameraFps < 26;
+                if (settings.SlowFps > 0 && height <= 1080 && cameraFps > 0)
+                {
+                    bool noFaster = !lost && cameraFps < settings.SlowFps + 3;
+                    settings.SlowFps = 0;
+                    if (noFaster && settings.StepDown > 0)
+                    {
+                        settings.StepDown--;
+                        settings.BadInARow = 0;
+                        settings.SlowAnyway = true;
+                        settings.CameraStep = false;
+                        Save();
+                        return QualityChange.Restored;
+                    }
+                    Save();
+                }
+                bool slow2K = !settings.SlowAnyway && height > 1080 && cameraFps > 0 && cameraFps < 26;
                 if (!lost && !slow2K)
                 {
-                    if (settings.BadInARow == 0) return false;
+                    if (settings.BadInARow == 0) return QualityChange.None;
                     settings.BadInARow = 0;
                     Save();
-                    return false;
+                    return QualityChange.None;
                 }
                 settings.BadInARow++;
                 bool lower = settings.BadInARow >= 2 && best + settings.StepDown < VideoProfiles.Ladder.Length - 1;
-                if (lower) { settings.StepDown++; settings.BadInARow = 0; }
+                if (lower)
+                {
+                    settings.StepDown++;
+                    settings.BadInARow = 0;
+                    settings.SlowFps = lost ? 0 : cameraFps;
+                    if (!lost) settings.CameraStep = true;
+                }
                 Save();
-                return lower;
+                if (!lower) return QualityChange.None;
+                return lost ? QualityChange.DroppedFrames : QualityChange.SlowCamera;
             }
+        }
+
+        private void Forget()
+        {
+            settings.StepDown = 0;
+            settings.BadInARow = 0;
+            settings.SlowFps = 0;
+            settings.SlowAnyway = false;
+            settings.CameraStep = false;
         }
 
         private void Save()

@@ -264,17 +264,83 @@ internal static class Tests
             Directory.CreateDirectory(dir);
             var governor = new QualityGovernor(dir, "1.0.0", true, 8, 16000);
             Equal("2K", governor.Current.Name);
-            Check(!governor.Report(1440, 900, 100, 30, 30), "one bad recording is not enough");
-            Check(!governor.Report(1440, 900, 0, 30, 30), "a good one resets");
-            Check(!governor.Report(1440, 900, 100, 30, 30), "count restarted");
-            Check(governor.Report(1440, 500, 0, 18, 30), "2K from a slow camera");
+            Equal(QualityChange.None, Video(governor, 1440, 100, 30));
+            Equal(QualityChange.None, Video(governor, 1440, 0, 30)); // a good one resets
+            Equal(QualityChange.None, Video(governor, 1440, 100, 30));
+            Equal(QualityChange.DroppedFrames, Video(governor, 1440, 100, 30));
             Equal("1080p", governor.Current.Name);
-            Check(!governor.Report(1080, 600, 0, 23, 30) && !governor.Report(1080, 600, 0, 23, 30), "a slow camera does not lower 1080p");
+            Equal(QualityChange.None, Video(governor, 1080, 0, 23));
+            Equal(QualityChange.None, Video(governor, 1080, 0, 23)); // a slow camera does not lower 1080p
             Equal("1080p", new QualityGovernor(dir, "1.0.0", true, 8, 16000).Current.Name);
             Equal("2K", new QualityGovernor(dir, "1.0.1", true, 8, 16000).Current.Name);
             governor.Choice = "720p";
             Equal("720p", governor.Current.Name);
-            Check(!governor.Report(720, 1, 900, 5, 60), "a fixed choice is left alone");
+            Equal(QualityChange.None, governor.Report("720p", 720, 1, 900, 5, 60)); // a fixed choice is left alone
+        });
+        Run("quality: a camera slow at 2K keeps 1080p only if it is faster there", () =>
+        {
+            string dir = Path.Combine(root, "quality-slow");
+            Directory.CreateDirectory(dir);
+            var governor = new QualityGovernor(dir, "1.0.0", true, 8, 16000);
+            governor.UseCamera("A");
+            Video(governor, 1440, 0, 18);
+            Equal(QualityChange.SlowCamera, Video(governor, 1440, 0, 18));
+            Equal(QualityChange.None, Video(governor, 1080, 0, 30));
+            Equal("1080p", governor.Current.Name);
+
+            governor.Choice = "auto";
+            Video(governor, 1440, 0, 23.7);
+            Equal(QualityChange.SlowCamera, Video(governor, 1440, 0, 23.7));
+            Equal(QualityChange.Restored, Video(governor, 1080, 0, 23.7));
+            Equal("2K", governor.Current.Name);
+            Equal(QualityChange.None, Video(governor, 1440, 0, 23.7));
+            Equal(QualityChange.None, Video(governor, 1440, 0, 23.7)); // not stepped down again
+            Video(governor, 1440, 100, 23.7);
+            Equal(QualityChange.DroppedFrames, Video(governor, 1440, 100, 23.7)); // dropped frames still count
+            Equal("1080p", new QualityGovernor(dir, "1.0.0", true, 8, 16000).Current.Name);
+        });
+        Run("quality: videos made before a step took effect do not count again", () =>
+        {
+            string dir = Path.Combine(root, "quality-late");
+            Directory.CreateDirectory(dir);
+            var governor = new QualityGovernor(dir, "1.0.0", true, 8, 16000);
+            governor.UseCamera("A");
+            Video(governor, 1440, 0, 18);
+            Equal(QualityChange.SlowCamera, Video(governor, 1440, 0, 18));
+            // Packing without a pause: the camera is still open at 2K.
+            for (int i = 0; i < 4; i++) Equal(QualityChange.None, governor.Report("2K", 1440, 500, 0, 18, 30));
+            Equal("1080p", governor.Current.Name);
+        });
+        Run("quality: another camera is judged afresh", () =>
+        {
+            string dir = Path.Combine(root, "quality-camera");
+            Directory.CreateDirectory(dir);
+            var governor = new QualityGovernor(dir, "1.0.0", true, 8, 16000);
+            Check(!governor.UseCamera("A"), "the first camera changes nothing");
+            Video(governor, 1440, 0, 18);
+            Video(governor, 1440, 0, 18);
+            Check(!governor.UseCamera("A"), "same camera");
+            Check(governor.UseCamera("B"), "B gets 2K back");
+            Equal("2K", governor.Current.Name);
+
+            // B is no faster at 1080p, which says nothing about C.
+            Video(governor, 1440, 0, 20);
+            Video(governor, 1440, 0, 20);
+            Equal(QualityChange.Restored, Video(governor, 1080, 0, 20));
+            governor.UseCamera("C");
+            Video(governor, 1440, 0, 18);
+            Equal(QualityChange.SlowCamera, Video(governor, 1440, 0, 18));
+        });
+        Run("camera: a switched-off or covered camera is told from a dim room", () =>
+        {
+            var picture = new byte[1280 * 720];
+            for (int i = 0; i < picture.Length; i++) picture[i] = 16;
+            Check(PictureCheck.IsBlack(picture, 1280, 720), "black");
+            for (int y = 320; y < 400; y++)
+                for (int x = 600; x < 690; x++) picture[y * 1280 + x] = 235; // the camera's "off" icon
+            Check(PictureCheck.IsBlack(picture, 1280, 720), "icon on black");
+            for (int i = 0; i < picture.Length; i++) picture[i] = (byte)(i % 1280 < 320 ? 90 : 30);
+            Check(!PictureCheck.IsBlack(picture, 1280, 720), "a dim room with one lit part");
         });
         Run("clock: follows the server, not the PC's clock", () =>
         {
@@ -409,6 +475,12 @@ internal static class Tests
             Check(task.Wait(30000), "encoder did not finish");
             return task.Result;
         }
+    }
+
+    // A 30-second recording from a camera opened at the quality now in use.
+    private static QualityChange Video(QualityGovernor governor, int height, long dropped, double cameraFps)
+    {
+        return governor.Report(governor.Current.Name, height, 900, dropped, cameraFps, 30);
     }
 
     private static CameraMode Mode(int width, int height, double fps)
