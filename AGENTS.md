@@ -273,7 +273,8 @@ docker-compose -f docker-compose.hostinger.yml up --build
 - `-TestHooks` adds a localhost control port for tests; the installer build
   refuses it.
 - Release: bump `station/VERSION`, run the `Release station app` workflow. It
-  publishes to `/opt/pvms/downloads`, and installed stations update themselves.
+  publishes to `/opt/pvms/downloads` and the GitHub Release `station-v<version>`
+  (marked Latest), and installed stations update themselves.
 - Download: the packing page **Desktop App** menu (`DesktopAppMenu.tsx`) lists
   PVMS Station first, from `station-latest.json` (`readStationRelease`), then
   the older Electron app. The `PVMS-Station-Setup-` prefix keeps the station

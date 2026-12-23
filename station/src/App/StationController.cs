@@ -37,6 +37,7 @@ namespace Pvms.Station.App
         public int? Pieces;
         public int LimitSeconds;
         public long StartedMono;
+        public string Rung; // the quality the camera was opened at
     }
 
     public sealed class StationController
@@ -47,7 +48,8 @@ namespace Pvms.Station.App
         private readonly SyncEngine sync;
         private readonly Func<string, VideoProfile, Camera> cameraFactory;
         private readonly TrustedClock clock;
-        private bool reopenForQuality;
+        private bool reopenForQuality, warnedBlack;
+        private string cameraRung;
         private readonly SemaphoreSlim transitions = new SemaphoreSlim(1);
         private readonly List<Task> saving = new List<Task>();
         private readonly Action<Action> post;
@@ -96,6 +98,9 @@ namespace Pvms.Station.App
 
         public bool CameraReady { get { return Camera != null && CameraError == null && !CameraStarting; } }
 
+        /// <summary>The camera runs but shows nothing: switched off or covered.</summary>
+        public bool PictureBlack { get { return CameraReady && Camera.PictureBlack; } }
+
         public void SetProfile(Profile profile)
         {
             Profile = profile;
@@ -114,6 +119,7 @@ namespace Pvms.Station.App
             CameraError = null;
             Notify();
             CloseCamera();
+            string rung = Quality.Current.Name;
             Camera camera = cameraFactory(PreferredCamera, Quality.Current);
             camera.FrameReady += OnFrame;
             camera.Failed += message => post(() => OnCameraFailed(camera, message));
@@ -121,6 +127,9 @@ namespace Pvms.Station.App
             {
                 await Task.Run(() => camera.Start());
                 Camera = camera;
+                cameraRung = rung;
+                // Another camera than last time may deserve its quality back.
+                if (Quality.UseCamera(camera.Name)) reopenForQuality = true;
             }
             catch (Exception error)
             {
@@ -349,7 +358,7 @@ namespace Pvms.Station.App
             record.Timestamp = clock.NowMs();
             try { store.Save(record); }
             catch { Discard(recorder, path); throw; }
-            var active = new ActiveRecording { Record = record, Recorder = recorder, StartedAtMs = Time.NowMs(), SecondsPerItem = perItem, Pieces = pieces, LimitSeconds = limit, StartedMono = clock.MonoMs };
+            var active = new ActiveRecording { Rung = cameraRung, Record = record, Recorder = recorder, StartedAtMs = Time.NowMs(), SecondsPerItem = perItem, Pieces = pieces, LimitSeconds = limit, StartedMono = clock.MonoMs };
             recorder.DeadlineReached += () => post(() => AutoStop(active, "Recording for " + trackingId + " reached its " + active.LimitSeconds + "s limit ("
                 + Limits.EffectiveItemCount(active.Pieces) + " item" + (Limits.EffectiveItemCount(active.Pieces) == 1 ? "" : "s") + " × " + active.SecondsPerItem
                 + "s) and stopped. The video is saved and queued for upload."));
@@ -362,6 +371,8 @@ namespace Pvms.Station.App
                 + (scanClock == null ? 0 : scanClock.ElapsedMilliseconds) + " ms after the scan, " + (recorder.Hardware ? "hardware" : "software") + " encoder)");
             Notify();
             AnnounceMultiItem();
+            // Recorded anyway: the packer may be about to open the camera's cover.
+            if (camera.PictureBlack) Refuse("The camera picture is black, so this video shows nothing. Switch the camera on or uncover it.");
         }
 
         // An encoder that was never attached to the camera: close it and drop the empty file.
@@ -455,7 +466,9 @@ namespace Pvms.Station.App
             long endedAt = clock.NowMs();
             Camera recordedWith = Camera;
             int height = active.Record.Height;
-            double cameraFps = recordedWith == null ? 0 : recordedWith.MeasuredFps;
+            // A covered camera may slow down to gather light: its rate is not judged then.
+            double cameraFps = recordedWith == null || recordedWith.PictureBlack ? 0 : recordedWith.MeasuredFps;
+            string rung = active.Rung;
             Task save = finishing.ContinueWith(task =>
             {
                 RecorderResult result = task.Result;
@@ -477,7 +490,7 @@ namespace Pvms.Station.App
                 post(() =>
                 {
                     if (message == null) Raise(Sound.Saved);
-                    Judge(result, height, cameraFps);
+                    Judge(result, rung, height, cameraFps);
                     Notify();
                 });
             }, TaskScheduler.Default);
@@ -491,15 +504,20 @@ namespace Pvms.Station.App
             return Task.FromResult(0);
         }
 
-        // Dropped frames mean this PC cannot keep up: record one step lower.
-        private void Judge(RecorderResult result, int height, double cameraFps)
+        // Each finished video says whether this PC and camera suit the quality used.
+        private void Judge(RecorderResult result, string rung, int height, double cameraFps)
         {
             if (result.Stats == null) return;
             long frames = Convert.ToInt64(result.Stats["frames"]), dropped = Convert.ToInt64(result.Stats["dropped"]);
-            if (!Quality.Report(height, frames, dropped, cameraFps, result.DurationSeconds)) return;
+            QualityChange change = Quality.Report(rung, height, frames, dropped, cameraFps, result.DurationSeconds);
+            if (change == QualityChange.None) return;
             reopenForQuality = true;
-            Log.Warn("Recording quality lowered to " + Quality.Current.Name + " after dropped frames (" + dropped + " of " + (frames + dropped) + ")");
-            Say("This PC cannot record that resolution smoothly. Recording continues at " + Quality.Current.Name + ".", false);
+            string now = Quality.Current.Name;
+            Log.Warn("Recording quality now " + now + " (" + change + "; dropped " + dropped + " of " + (frames + dropped)
+                + ", camera " + Math.Round(cameraFps) + " fps)");
+            if (change == QualityChange.DroppedFrames) Say("This PC cannot record that resolution smoothly. Recording continues at " + now + ".", false);
+            else if (change == QualityChange.SlowCamera) Say("The camera sends only " + Math.Round(cameraFps) + " pictures a second. Recording continues at " + now + ".", false);
+            else Say("This camera is no faster at a lower resolution, so recording goes back to " + now + ". More light on the table may help.", false);
         }
 
         /// <summary>Applies a new quality choice as soon as nothing is being recorded.</summary>
@@ -560,6 +578,16 @@ namespace Pvms.Station.App
                 Log.Warn("No picture from the camera for " + FrozenCameraMs / 1000 + " s");
                 OnCameraFailed(Camera, "The camera stopped sending video. Check the cable and press Restart camera.");
                 return;
+            }
+            if (PictureBlack != warnedBlack)
+            {
+                warnedBlack = !warnedBlack;
+                if (warnedBlack)
+                {
+                    Log.Warn("Camera picture is black: " + Camera.Name);
+                    Refuse("The camera picture is black. Switch the camera on or uncover it, or choose another camera.");
+                }
+                else Notify();
             }
             if (reopenForQuality && Active == null && !CameraStarting) await ApplyQuality();
             Parcel parcel = Parcel;

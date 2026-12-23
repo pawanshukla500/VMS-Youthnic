@@ -27,7 +27,11 @@ is not recorded: those parcels are packed in the Flipkart VMS application.
 - **Auto** quality (the list beside the camera) picks by the PC: 2K needs a
   hardware encoder, 4 processors, 6 GB RAM and a camera that delivers 2K at
   30 fps; otherwise 1080p, or 720p on a weak PC. Two recordings in a row that
-  drop frames step it down one level; a new app version tries again.
+  drop frames step it down one level; a new app version tries again. A camera
+  that is slow at 2K is tried at 1080p, and goes back to 2K if it is no faster.
+  Another camera is judged afresh.
+- A black camera picture (privacy switch off, lens covered) is announced with a
+  beep and a red notice. Recording is not blocked.
 - Every frame carries `DD-MM-YYYY HH:mm:ss IST`, the station name and code and
   the tracking id, burned into the picture. The time follows the server, not the
   PC's clock; a video recorded before the PC ever reached the server says
@@ -46,6 +50,7 @@ the server confirms them.
 | Problem | What to do |
 | --- | --- |
 | "Camera not ready" | Close other programs using the camera, press **Restart camera**. |
+| "Camera picture is black" | Switch the camera on or uncover it, or pick the other camera in the list beside **Restart camera**. |
 | "Offline — uploads wait" | Keep packing. Uploads resume by themselves. |
 | Uploads "failed" | **Retry** in Recent recordings, then **Report issue**. |
 
@@ -79,7 +84,8 @@ API key is public by design; no other secret goes in the file.
 ## Release and update
 
 1. Raise `VERSION`.
-2. Run the GitHub workflow **Release station app**.
+2. Run the GitHub workflow **Release station app**. It copies the installer to
+   the server and attaches it to the GitHub Release `station-v<version>`.
 
 Installed stations check at start and every 4 hours, verify the SHA-256, and
 install when nobody is packing (in the tray, or 10 minutes idle). A failed

@@ -44,6 +44,7 @@ namespace Pvms.Station.App
                             var state = (Dictionary<string, object>)Do(action, body, view, controller, store);
                             state["watched"] = monitor.Watched;
                             state["quality"] = controller.Quality.Current.Name;
+                            state["pictureBlack"] = controller.PictureBlack;
                             state["cameraSize"] = controller.Camera == null ? null : controller.Camera.Width + "x" + controller.Camera.Height + "@" + controller.Camera.MeasuredFps;
                             return state;
                         }));
@@ -96,6 +97,7 @@ namespace Pvms.Station.App
                 case "close": window.Close(); break;
                 case "unplug": ((Pvms.Station.Media.SyntheticCamera)controller.Camera).Unplug(); break;
                 case "freeze": ((Pvms.Station.Media.SyntheticCamera)controller.Camera).Freeze(); break;
+                case "darken": ((Pvms.Station.Media.SyntheticCamera)controller.Camera).Darken(Json.Text(body, "on") != "false"); break;
                 case "renderFailure":
                     window.Dispatcher.BeginInvoke(new Action(() => { throw new System.Runtime.InteropServices.COMException("test", unchecked((int)0x88980406)); }));
                     break;

@@ -111,7 +111,7 @@ jobs:
         run: |
           $tag = $env:DESKTOP_TAG
           $ver = $env:DESKTOP_VERSION
-          gh release create $tag --title "PVMS Packing Station v$ver" --notes "PVMS Packing Station $ver for packing PCs. Install, sign in, and pack — videos save locally and upload in the background." 2>$null
+          gh release create $tag --latest=false --title "PVMS Packing Station v$ver" --notes "PVMS Packing Station $ver for packing PCs. Install, sign in, and pack — videos save locally and upload in the background." 2>$null
           if ($LASTEXITCODE -ne 0) { Write-Output "Release $tag exists — updating assets." }
           $assets = @("release/PVMS-Packing-Setup-$ver-x64.exe", "release/latest.yml")
           $maps = Get-ChildItem -Path "release/*.blockmap" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName

@@ -1,7 +1,8 @@
 # Builds the PVMS Station installer (station/, native Windows app) and
 # publishes it to the VPS downloads directory. Installed stations read
 # /api/downloads/files/station-latest.json and update themselves when idle, so
-# running this rolls the new version out to every packing PC.
+# running this rolls the new version out to every packing PC. The same
+# installer is then attached to the GitHub Release station-v<version>.
 #
 # Manual only. Bump station/VERSION first.
 name: Release station app
@@ -46,6 +47,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -79,3 +82,29 @@ jobs:
           # The manifest goes last: it must never name a file that is not there yet.
           "${scp_cmd[@]}" installer/PVMS-Station-Setup-*.exe "$target:/opt/pvms/downloads/"
           "${scp_cmd[@]}" installer/station-latest.json "$target:/opt/pvms/downloads/"
+
+      # After the VPS copy, so a release never names a build the stations cannot get.
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          version=$(jq -r .version installer/station-latest.json)
+          sha256=$(jq -r .sha256 installer/station-latest.json)
+          tag="station-v$version"
+          printf '%s\n' \
+            "PVMS Station $version, the native Windows packing-station app." \
+            "" \
+            "Installed stations update themselves from the VMS server." \
+            "" \
+            "- Built from commit $COMMIT after the station tests passed." \
+            "- SHA-256: $sha256" \
+            "- The installer is not code-signed, so Windows or antivirus software may warn about it or quarantine it." \
+            > notes.md
+          if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$tag" installer/PVMS-Station-Setup-*.exe --repo "$REPO" --clobber
+            gh release edit "$tag" --repo "$REPO" --notes-file notes.md --latest
+          else
+            gh release create "$tag" installer/PVMS-Station-Setup-*.exe --repo "$REPO" --target "$COMMIT" --title "PVMS Station v$version" --notes-file notes.md --latest
+          fi
